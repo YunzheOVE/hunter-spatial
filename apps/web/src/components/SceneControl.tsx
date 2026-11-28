@@ -40,23 +40,31 @@ export function SceneControl({ time, weather, season, onTime, onWeather, onSeaso
   const current = SEASONS.find((option) => option.id === season) ?? SEASONS[0];
   const next = SEASONS[(SEASONS.indexOf(current) + 1) % SEASONS.length];
   const [open, setOpen] = useState(false);
-  const timeIcon = (TIMES.find((option) => option.id === time) ?? TIMES[0]).icon;
-  const pill = "flex items-center gap-1 rounded-full border border-white/60 bg-white/60 p-1 shadow-[0_1px_3px_rgba(60,64,67,.25),0_4px_12px_rgba(60,64,67,.12)] backdrop-blur-md backdrop-saturate-150";
+  const currentTime = TIMES.find((option) => option.id === time) ?? TIMES[0];
+  const currentWeather = WEATHERS.find((option) => option.id === weather) ?? WEATHERS[0];
+  const pill = "smoked-glass flex items-center gap-1 rounded-full p-1";
   if (dayNightOnly) {
     const night = time === "night";
     return (
       <div className={`${pill} ${className}`}>
-        <button type="button" aria-pressed={night} aria-label={night ? "Night mode on. Switch to day" : "Switch to night mode"} title={night ? "Switch to day" : "Switch to night"} onClick={() => onTime(night ? "day" : "night")} className="flex h-8 w-8 items-center justify-center rounded-full bg-[#5b238a] text-white md:h-9 md:w-9">
-          <Glyph size={18}>{TIMES[night ? 2 : 0].icon}</Glyph>
+        <button type="button" aria-pressed={night} aria-label={night ? "Night mode on. Switch to day" : "Switch to night mode"} title={night ? "Switch to day" : "Switch to night"} onClick={() => onTime(night ? "day" : "night")} className="flex h-8 items-center gap-1.5 rounded-full bg-[#5b238a] px-3 text-xs font-semibold text-white md:h-9">
+          <Glyph size={16}>{TIMES[night ? 2 : 0].icon}</Glyph>
+          <span>{night ? "Night" : "Day"}</span>
         </button>
       </div>
     );
   }
   return (
     <div className={`${pill} ${className}`}>
-      {/* Collapsed to one button by default so the pill doesn't cover the map. */}
-      <button type="button" aria-expanded={open} aria-controls="scene-options" aria-label={open ? "Hide scene options" : "Show time, weather and season options"} onClick={() => setOpen(!open)} className="flex h-8 w-8 items-center justify-center rounded-full bg-[#5b238a] text-white md:h-9 md:w-9">
-        <Glyph size={18}>{open ? <path d="M18 6 6 18M6 6l12 12" /> : timeIcon}</Glyph>
+      {/* Collapsed to a compact labeled pill by default so users know what it controls without covering the map. */}
+      <button type="button" aria-expanded={open} aria-controls="scene-options" aria-label={open ? "Hide scene options" : "Show time, weather and season options"} onClick={() => setOpen(!open)} className={`flex h-8 items-center gap-1.5 rounded-full bg-[#5b238a] text-xs font-semibold text-white transition md:h-9 ${open ? "w-8 justify-center md:w-9" : "px-3"}`}>
+        <Glyph size={16}>{open ? <path d="M18 6 6 18M6 6l12 12" /> : currentTime.icon}</Glyph>
+        {!open ? (
+          <>
+            <span className="whitespace-nowrap">{currentTime.label} · {currentWeather.label}</span>
+            <svg aria-hidden="true" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="m18 15-6-6-6 6" /></svg>
+          </>
+        ) : null}
       </button>
       <div id="scene-options" className={`items-center gap-1 ${open ? "flex" : "hidden"}`}>
         <Group label="Time of day" options={TIMES} value={time} onChange={onTime} />

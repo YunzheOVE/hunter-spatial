@@ -1,7 +1,6 @@
 "use client";
 
 import { LngLat, Map as MapLibreMap, NavigationControl, Popup, setWorkerUrl } from "maplibre-gl";
-import type { WindowFeature } from "@/lib/mapScene";
 import type { ExpressionSpecification, FilterSpecification, GeoJSONSource, PaddingOptions } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -14,15 +13,14 @@ import {
 } from "@/lib/campusLevels";
 import { edgeSeconds, type RouteResult } from "@/lib/pathfinding";
 import { routeArrows, routeToGeoJSON } from "@/lib/routeGeometry";
+import { EXTERIOR_PICK_LAYER, installExploreBuildings } from "@/lib/exploreBuildings";
+import type { TourOverlayGeoJSON } from "@/lib/tour";
 import {
   BASEMAP_COLOR_PROPERTIES,
   basemapPaint,
-  hunterWindows,
-  LIT_SHARE,
   sceneStyle,
   seasonForMonth,
   timeOfDayForHour,
-  type MassFeature,
   type Season,
   type TimeOfDay,
   type Weather,
@@ -41,8 +39,11 @@ type Props = {
   activeRoute?: RouteResult | null;
   activeLegIndex?: number | null;
   directionMode?: boolean;
-  /** Tour: after framing the route, fly in to the selected room. */
-  zoomToSelected?: boolean;
+  tourMode?: boolean;
+  tourOverview?: boolean;
+  tourCameraMode?: "stop" | "route";
+  tourGeoJSON?: TourOverlayGeoJSON | null;
+  onSelectTourStop?: (index: number) => void;
   pickedBuilding?: CampusBuildingId | null;
   onPickBuilding?: (id: CampusBuildingId) => void;
 };
@@ -162,13 +163,22 @@ function bboxOfCoords(coords: [number, number][]): [number, number, number, numb
 // Keep camera targets clear of the overlay: left panel on desktop, bottom sheet on phones, floor picker on the right.
 function cameraPadding(map: MapLibreMap, panelOpen: boolean) {
   const { clientWidth, clientHeight } = map.getContainer();
-  if (clientWidth < 768) return { top: 90, right: 72, bottom: Math.round(clientHeight * 0.45), left: 24 };
+  if (clientWidth < 768) {
+    const sheet = typeof document !== "undefined" ? document.getElementById("map-controls") : null;
+    const sheetHeight = panelOpen && sheet ? Math.round(sheet.getBoundingClientRect().height) : panelOpen ? Math.round(clientHeight * 0.44) : 74;
+    return {
+      top: 20,
+      right: 16,
+      bottom: Math.min(sheetHeight + 12, Math.round(clientHeight * 0.5)),
+      left: 16,
+    };
+  }
   return panelOpen
-    ? { top: 90, right: 96, bottom: 90, left: 440 }
-    : { top: 150, right: 96, bottom: 120, left: 80 };
+    ? { top: 80, right: 88, bottom: 72, left: clientWidth < 1024 ? 336 : 364 }
+    : { top: 130, right: 88, bottom: 100, left: 72 };
 }
 
-const CAMERA_BEARING = -20;
+const CAMERA_BEARING = -29;
 const EARTH_CIRCUMFERENCE_M = 40075016.686;
 const METERS_PER_DEGREE = 111320;
 
@@ -177,8 +187,9 @@ function levelHeight(level: number) {
 }
 
 // fitBounds frames the ground, but upper floors sit up to ~65 m above it. For a camera tilted by `pitch`, a point
-// h metres up lies on the view axis when the ground centre moves h·tan(pitch) forward, and it is h/cos(pitch)
-// closer to the camera, so zoom out by that ratio to keep the intended framing.
+// h metres up lies on the view axis when the ground target moves h·tan(pitch) forward along the camera heading,
+// and it is h/cos(pitch) closer to the camera, so zoom out by that ratio. Screen Y padding also foreshortens by
+// cos(pitch) on the ground plane, so dividing vertical padding offset by cos(pitch) centers the room accurately.
 function fitElevated(
   map: MapLibreMap,
   box: [number, number, number, number],
@@ -187,24 +198,44 @@ function fitElevated(
   padding: PaddingOptions,
   maxZoom: number,
 ) {
-  const target = map.cameraForBounds(box, { padding, pitch, bearing: CAMERA_BEARING, maxZoom });
+  const pad = {
+    top: padding.top ?? 0,
+    bottom: padding.bottom ?? 0,
+    left: padding.left ?? 0,
+    right: padding.right ?? 0,
+  };
+  const target = map.cameraForBounds(box, { padding: pad, pitch, bearing: CAMERA_BEARING, maxZoom });
   if (!target?.center || target.zoom === undefined) return;
-  const center = LngLat.convert(target.center);
+  const rawLng = (box[0] + box[2]) / 2;
+  const rawLat = (box[1] + box[3]) / 2;
   const tilt = (pitch * Math.PI) / 180;
   const heading = (CAMERA_BEARING * Math.PI) / 180;
-  const latitude = (center.lat * Math.PI) / 180;
-  const metersPerPixel = (EARTH_CIRCUMFERENCE_M * Math.cos(latitude)) / (512 * 2 ** target.zoom);
-  const cameraMeters = (0.5 / Math.tan((map.getVerticalFieldOfView() * Math.PI) / 360)) * map.getCanvas().clientHeight * metersPerPixel;
+  const latitude = (rawLat * Math.PI) / 180;
+  const targetMetersPerPixel = (EARTH_CIRCUMFERENCE_M * Math.cos(latitude)) / (512 * 2 ** target.zoom);
+  const cameraMeters = (0.5 / Math.tan((map.getVerticalFieldOfView() * Math.PI) / 360)) * map.getCanvas().clientHeight * targetMetersPerPixel;
+  const elevatedZoom = target.zoom - Math.log2(1 + heightMeters / (Math.cos(tilt) * cameraMeters));
   const forward = heightMeters * Math.tan(tilt);
+  const gLng = rawLng + (forward * Math.sin(heading)) / (METERS_PER_DEGREE * Math.cos(latitude));
+  const gLat = rawLat + (forward * Math.cos(heading)) / METERS_PER_DEGREE;
+
+  const finalMetersPerPixel = (EARTH_CIRCUMFERENCE_M * Math.cos(latitude)) / (512 * 2 ** elevatedZoom);
+  const screenDx = (pad.left - pad.right) / 2;
+  const screenDy = ((pad.top - pad.bottom) / 2) / Math.cos(tilt);
+  // Map screen offset (right=+x, down=+y) into rotated ground meters; subtract to place target at padded center.
+  const cosB = Math.cos(heading);
+  const sinB = Math.sin(heading);
+  const eastMeters = -(screenDx * cosB - screenDy * sinB) * finalMetersPerPixel;
+  const northMeters = (screenDx * sinB + screenDy * cosB) * finalMetersPerPixel;
+
   map.easeTo({
     center: [
-      center.lng + (forward * Math.sin(heading)) / (METERS_PER_DEGREE * Math.cos(latitude)),
-      center.lat + (forward * Math.cos(heading)) / METERS_PER_DEGREE,
+      gLng + eastMeters / (METERS_PER_DEGREE * Math.cos(latitude)),
+      gLat + northMeters / METERS_PER_DEGREE,
     ],
-    zoom: target.zoom - Math.log2(1 + heightMeters / (Math.cos(tilt) * cameraMeters)),
+    zoom: elevatedZoom,
     pitch,
     bearing: CAMERA_BEARING,
-    duration: 750,
+    duration: 700,
   });
 }
 
@@ -218,15 +249,23 @@ function liftedOnGround(map: MapLibreMap, [lng, lat]: [number, number], heightMe
   ];
 }
 
-function fitRoom(map: MapLibreMap, data: FloorFeature[], roomId: string, level: number | null, panelOpen: boolean, maxZoom = 19.2) {
+function fitRoom(
+  map: MapLibreMap,
+  data: FloorFeature[],
+  roomId: string,
+  level: number | null,
+  panelOpen: boolean,
+  maxZoom = 19.2,
+  { centerOnRoom = false, pitch = 52 }: { centerOnRoom?: boolean; pitch?: number } = {},
+): boolean {
   const room = data.filter((item) => item.properties.kind === "room" && item.properties.roomId === roomId && item.properties.level === level);
   const box = bboxOfMany(room);
-  if (!box) return;
+  if (!box) return false;
   const height = room[0].properties.base ?? 0;
   const padding = cameraPadding(map, panelOpen);
-  const target = map.cameraForBounds(box, { padding, pitch: 52, bearing: CAMERA_BEARING, maxZoom });
-  // Like Apple Maps: once the user is already this close, keep their zoom, tilt and heading; pan only if the room is out of view.
-  if (target?.zoom !== undefined && map.getZoom() >= target.zoom - 0.5) {
+  const target = map.cameraForBounds(box, { padding, pitch, bearing: CAMERA_BEARING, maxZoom });
+  // In Explore mode, stay put when already zoomed in; in Tour Mode, center smoothly on each stop.
+  if (!centerOnRoom && target?.zoom !== undefined && map.getZoom() >= target.zoom - 0.5) {
     // If the room's middle is already in the area the panels leave clear, stay put; otherwise pan only until it is
     // just inside that area, so a big or edge room never drags the camera far away.
     const { clientWidth: width, clientHeight: viewHeight } = map.getContainer();
@@ -236,9 +275,10 @@ function fitRoom(map: MapLibreMap, data: FloorFeature[], roomId: string, level: 
     const x = clamp(middle.x, padding.left + inset, width - padding.right - inset);
     const y = clamp(middle.y, padding.top + inset, viewHeight - padding.bottom - inset);
     if (x !== middle.x || y !== middle.y) map.panBy([middle.x - x, middle.y - y], { duration: 400 });
-    return;
+    return true;
   }
-  fitElevated(map, box, height, 52, padding, maxZoom);
+  fitElevated(map, box, height, pitch, padding, maxZoom);
+  return true;
 }
 
 function fitFeatures(
@@ -355,6 +395,23 @@ async function registerCustomBadges(map: MapLibreMap) {
   ]);
 }
 
+function tourPinSvg(label: string, status: "current" | "done" | "upcoming"): string {
+  const fill = status === "current" ? "#10b981" : status === "done" ? "#5b238a" : "#475569";
+  const ring = status === "current" ? '<circle cx="32" cy="32" r="29" fill="none" stroke="#10b981" stroke-opacity="0.35" stroke-width="4"/>' : "";
+  const fontSize = label.length > 1 ? 20 : 24;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">${ring}<circle cx="32" cy="32" r="24" fill="#fff"/><circle cx="32" cy="32" r="20.5" fill="${fill}"/><text x="32" y="33" text-anchor="middle" dominant-baseline="central" font-family="system-ui, -apple-system, sans-serif" font-size="${fontSize}" font-weight="700" fill="#fff">${label}</text></svg>`;
+}
+
+async function ensureTourPinImages(map: MapLibreMap, geojson: TourOverlayGeoJSON) {
+  const tasks: Promise<void>[] = [];
+  for (const feature of geojson.pins.features) {
+    const { number, status } = feature.properties;
+    const id = `tour-pin-${number}-${status}`;
+    if (!map.hasImage(id)) tasks.push(addSvgImage(map, id, tourPinSvg(number, status)));
+  }
+  if (tasks.length) await Promise.all(tasks);
+}
+
 /** Badge per marker; classroom-category rooms named like lounges or cafés get the food & lounge icons. */
 function markerIcon(classroomIcon: string): ExpressionSpecification {
   const name = ["downcase", ["coalesce", ["get", "name"], ""]] as ExpressionSpecification;
@@ -404,9 +461,7 @@ function roomColor(selectedRoom: string | null, night = false): ExpressionSpecif
   ];
 }
 
-const HUNTER_FACADE = "#7446ad";
-
-// Basemap (OpenMapTiles) copies of Hunter's own buildings; excluded so they don't z-fight with the campus masses.
+// Basemap (OpenMapTiles) copies of Hunter's own buildings; excluded so they don't z-fight with the campus exterior models.
 // shortcut: ids found by matching basemap footprints to hunter-floors.geojson masses; recheck if the basemap or campus data changes.
 const BASEMAP_HUNTER_IDS = [1081114240, 2653453830, 2668640830, 2668865400, 36068380];
 
@@ -438,12 +493,7 @@ function paintBasemap(map: MapLibreMap, layers: BasemapLayer[], time: TimeOfDay,
   }
 }
 
-const BUILDING_LIFT_M = 6;
 const INTRO_KEY = "hunter-map-intro-seen";
-
-function liftFor(building: string | null, lift: number): ExpressionSpecification {
-  return ["case", ["==", ["get", "building"], building ?? ""], lift, 0];
-}
 
 function hideBasemapExtrusions(map: MapLibreMap) {
   for (const layer of map.getStyle().layers ?? []) {
@@ -458,6 +508,7 @@ function setMode(
   floor: number | null,
   buildingId: CampusBuildingId | null,
   directionMode: boolean = false,
+  tourMode: boolean = false,
 ) {
   const indoor = floor != null;
   for (const id of [
@@ -481,37 +532,24 @@ function setMode(
     }
   }
   // Neighbors would hide floor plates indoors, so the city context is outdoor-only.
-  for (const id of ["campus-flat", "building-labels", "campus-entrances", "hunter-mass", "hunter-roofs", "context-buildings", "transit-stops", "transit-link"]) {
+  for (const id of ["campus-flat", "building-labels", "campus-entrances", "context-buildings", "transit-stops", "transit-link"]) {
     if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", indoor ? "none" : "visible");
   }
 
   // Skybridges connect campus buildings at Level 3.
-  // - Outdoors (floor == null): 3D purple exterior mass (height 9.6m, color #5b238a)
-  // - Level 3 indoors (floor === 3): flat walkway plate (height 7.06m, color #d8dde4) so route ribbons on top are completely unobstructed
-  // - Other indoor floors (floor !== 3): hidden completely so they do not hover in mid-air or obstruct other floors
+  // Outdoors uses the detailed 3D exterior mesh, so the flat walkway plate only renders on Level 3 indoors.
   if (map.getLayer("hunter-bridges")) {
-    const isLevel3 = floor === 3;
-    const showBridges = !indoor || isLevel3;
+    const showBridges = indoor && floor === 3;
     map.setLayoutProperty("hunter-bridges", "visibility", showBridges ? "visible" : "none");
-
     if (showBridges) {
-      if (!indoor) {
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-base", 7.0);
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-height", 9.6);
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-color", HUNTER_FACADE);
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-opacity", 1.0);
-      } else {
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-base", 7.0);
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-height", 7.06);
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-color", "#d8dde4");
-        map.setPaintProperty("hunter-bridges", "fill-extrusion-opacity", 1.0);
-      }
+      map.setPaintProperty("hunter-bridges", "fill-extrusion-base", 7.0);
+      map.setPaintProperty("hunter-bridges", "fill-extrusion-height", 7.06);
+      map.setPaintProperty("hunter-bridges", "fill-extrusion-color", "#d8dde4");
+      map.setPaintProperty("hunter-bridges", "fill-extrusion-opacity", 1.0);
     }
   }
 
   if (!indoor) {
-    map.setFilter("hunter-mass", ["==", ["get", "kind"], "mass"]);
-    map.setPaintProperty("hunter-mass", "fill-extrusion-color", HUNTER_FACADE);
     if (map.getLayer("campus-room-labels")) map.setFilter("campus-room-labels", ["==", ["get", "id"], ""]);
     if (map.getLayer("route-ribbons")) map.setFilter("route-ribbons", ["==", ["get", "id"], ""]);
     if (map.getLayer("route-arrows")) map.setFilter("route-arrows", ["==", ["get", "id"], ""]);
@@ -547,7 +585,9 @@ function setMode(
 
   if (map.getLayer("route-ribbons")) map.setFilter("route-ribbons", routeFilter);
   if (map.getLayer("route-arrows")) map.setFilter("route-arrows", routeFilter);
-  if (map.getLayer("route-markers-label")) map.setFilter("route-markers-label", routeFilter);
+  if (map.getLayer("route-markers-label")) {
+    map.setFilter("route-markers-label", tourMode ? NO_FEATURE : routeFilter);
+  }
 }
 
 export function MapView({
@@ -559,25 +599,36 @@ export function MapView({
   activeRoute,
   activeLegIndex,
   directionMode = false,
-  zoomToSelected = false,
+  tourMode = false,
+  tourOverview = false,
+  tourCameraMode = "stop",
+  tourGeoJSON = null,
+  onSelectTourStop,
   pickedBuilding = null,
   onPickBuilding,
 }: Props) {
   const rootRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const onSelectRoomRef = useRef(onSelectRoom);
+  const onSelectTourStopRef = useRef(onSelectTourStop);
+  onSelectTourStopRef.current = onSelectTourStop;
   const floorRef = useRef(floor);
   const panelOpenRef = useRef(panelOpen);
   const buildingIdRef = useRef(buildingId);
   const activeRouteRef = useRef(activeRoute);
   const activeLegIndexRef = useRef(activeLegIndex);
   const directionModeRef = useRef(directionMode);
+  const tourModeRef = useRef(tourMode);
+  const tourGeoJSONRef = useRef(tourGeoJSON);
+  tourModeRef.current = tourMode;
+  tourGeoJSONRef.current = tourGeoJSON;
   const dataRef = useRef<FloorFeature[]>([]);
   const tooltipRef = useRef<HTMLDivElement>(null);
-  const windowsRef = useRef<WindowFeature[]>([]);
   const basemapLayersRef = useRef<BasemapLayer[]>([]);
   const basemapOriginalsRef = useRef(new Map<string, unknown>());
   const [time, setTime] = useState<TimeOfDay>(() => timeOfDayForHour(new Date().getHours()));
+  const exteriorView = useRef({ outdoor: floor == null, time, picked: pickedBuilding });
+  const exterior = useRef<ReturnType<typeof installExploreBuildings> | null>(null);
   const [weather, setWeather] = useState<Weather>("clear");
   const [season, setSeason] = useState<Season>(() => seasonForMonth(new Date().getMonth()));
   const outdoor = floor == null;
@@ -648,7 +699,8 @@ export function MapView({
             source: "openmaptiles",
             "source-layer": "building",
             minzoom: 14,
-            filter: ["!", ["in", ["id"], ["literal", BASEMAP_HUNTER_IDS]]],
+            // When building parts exist, the basemap marks their enclosing footprint as 2D-only.
+            filter: ["all", ["!=", ["get", "hide_3d"], true], ["!", ["in", ["id"], ["literal", BASEMAP_HUNTER_IDS]]]],
             paint: {
               "fill-extrusion-color": "#e6e3dd",
               "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0],
@@ -658,68 +710,27 @@ export function MapView({
             },
           });
         }
+        // Invisible 3D pick boxes match the exterior meshes so clicking a building opens its card.
         map.addLayer({
-          id: "hunter-mass",
+          id: EXTERIOR_PICK_LAYER,
           type: "fill-extrusion",
           source: "floors",
           filter: ["==", ["get", "kind"], "mass"],
-          paint: {
-            "fill-extrusion-color": HUNTER_FACADE,
-            "fill-extrusion-base": 0,
-            "fill-extrusion-height": ["get", "height"],
-            "fill-extrusion-opacity": 1,
-            "fill-extrusion-vertical-gradient": true,
-          },
-        });
-        // A thin pale cap reads as a rooftop and separates the buildings from each other.
-        map.addLayer({
-          id: "hunter-roofs",
-          type: "fill-extrusion",
-          source: "floors",
-          filter: ["==", ["get", "kind"], "mass"],
-          paint: {
-            "fill-extrusion-color": "#e2d6f1",
-            "fill-extrusion-base": ["get", "height"],
-            "fill-extrusion-height": ["+", ["get", "height"], 0.6],
-            "fill-extrusion-opacity": 1,
-            "fill-extrusion-vertical-gradient": false,
-          },
-        });
-        // Night view: square windows on every facade, each lit or dark (feature-state "level" fades them).
-        const masses = (data.features as FloorFeature[]).filter((feature) => feature.properties.kind === "mass") as unknown as MassFeature[];
-        const markers = await fetch("/data/campus-markers.geojson?v=12").then((res) => (res.ok ? res.json() : { features: [] })).catch(() => ({ features: [] }));
-        const classrooms: Record<string, number> = {};
-        for (const { properties: marker } of markers.features as { properties: { category?: string; building: string; level: number } }[]) {
-          if (marker.category === "classroom") classrooms[`${marker.building}:${marker.level}`] = (classrooms[`${marker.building}:${marker.level}`] ?? 0) + 1;
-        }
-        if (cancelled) return;
-        const windows = hunterWindows(masses, classrooms);
-        windowsRef.current = windows.features;
-        map.addSource("hunter-windows", { type: "geojson", data: windows });
-        map.addLayer({
-          id: "hunter-windows",
-          type: "fill-extrusion",
-          source: "hunter-windows",
           layout: { visibility: "none" },
-          paint: {
-            "fill-extrusion-color": ["interpolate", ["linear"], ["coalesce", ["feature-state", "level"], ["get", "lit"]], 0, "#2a1f45", 1, ["match", ["get", "glow"], "bright", "#ffd98c", "warm", "#ffc977", "#f4b765"]],
-            "fill-extrusion-base": ["get", "base"],
-            "fill-extrusion-height": ["get", "height"],
-            "fill-extrusion-opacity": 1,
-            "fill-extrusion-vertical-gradient": false,
-          },
+          paint: { "fill-extrusion-height": ["get", "height"], "fill-extrusion-opacity": 0 },
         });
         map.addLayer({
           id: "hunter-bridges",
           type: "fill-extrusion",
           source: "floors",
           filter: ["==", ["get", "kind"], "bridge"],
+          layout: { visibility: "none" },
           paint: {
-            "fill-extrusion-color": "#5b238a",
+            "fill-extrusion-color": "#d8dde4",
             "fill-extrusion-base": ["get", "base"],
             "fill-extrusion-height": ["get", "height"],
             "fill-extrusion-opacity": 1,
-            "fill-extrusion-vertical-gradient": true,
+            "fill-extrusion-vertical-gradient": false,
           },
         });
         // See-through neighbors must draw after Hunter's buildings, or they hide them instead of letting them show through.
@@ -1021,10 +1032,10 @@ export function MapView({
           source: "campus-entrances",
           layout: {
             "icon-image": ["case", ["get", "accessible"], "badge-entrance-accessible", "badge-entrance"],
-            "icon-size": 0.9,
-            "icon-allow-overlap": true,
+            "icon-size": 0.82,
+            "icon-allow-overlap": false,
             "text-field": ["get", "name"],
-            "text-size": 11,
+            "text-size": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.0, 11],
             "text-anchor": "top",
             "text-offset": [0, 1.3],
             "text-max-width": 10,
@@ -1036,6 +1047,49 @@ export function MapView({
             "text-halo-width": 2,
           },
         });
+        map.addSource("tour-loop", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+        map.addLayer({
+          id: "tour-overview-line",
+          type: "line",
+          source: "tour-loop",
+          layout: { "line-cap": "round", "line-join": "round", visibility: "none" },
+          paint: { "line-color": "#5b238a", "line-width": 3, "line-dasharray": [2, 2], "line-opacity": 0.75 },
+        });
+        map.addSource("tour-pins", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+        map.addLayer({
+          id: "tour-pins",
+          type: "symbol",
+          source: "tour-pins",
+          layout: {
+            visibility: "none",
+            "symbol-placement": "point",
+            "icon-image": ["concat", "tour-pin-", ["get", "number"], "-", ["get", "status"]],
+            "icon-size": ["case", ["==", ["get", "status"], "current"], 0.92, 0.72],
+            "icon-allow-overlap": true,
+            "icon-ignore-placement": true,
+            "symbol-height-anchor": "absolute",
+            "symbol-height-offset": ["get", "heightOffset"],
+            "text-field": ["case", ["==", ["get", "status"], "current"], ["concat", "Stop ", ["get", "number"], " · ", ["get", "title"]], ""],
+            "text-size": 12,
+            "text-anchor": "bottom",
+            "text-offset": [0, -1.55],
+            "text-allow-overlap": true,
+            "text-ignore-placement": true,
+            "text-pitch-alignment": "viewport",
+            "text-rotation-alignment": "viewport",
+          },
+          paint: {
+            "text-color": "#065f46",
+            "text-halo-color": "#ffffff",
+            "text-halo-width": 2.5,
+          },
+        });
+        map.on("click", "tour-pins", (event) => {
+          const idx = event.features?.[0]?.properties?.index;
+          if (idx !== undefined && idx !== null) onSelectTourStopRef.current?.(Number(idx));
+        });
+        map.on("mouseenter", "tour-pins", () => { map.getCanvas().style.cursor = "pointer"; });
+        map.on("mouseleave", "tour-pins", () => { map.getCanvas().style.cursor = ""; });
         // Subway entrances, stations and bus stops from OpenStreetMap, outdoors only.
         if (map.getSource("openmaptiles")) {
           map.addSource("transit-link", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
@@ -1092,18 +1146,17 @@ export function MapView({
           map.on("mouseenter", "transit-stops", () => { map.getCanvas().style.cursor = "pointer"; });
           map.on("mouseleave", "transit-stops", () => { map.getCanvas().style.cursor = ""; });
         }
-        setMode(map, floorRef.current, buildingIdRef.current, directionModeRef.current);
+        setMode(map, floorRef.current, buildingIdRef.current, directionModeRef.current, tourModeRef.current);
         // Outdoors, tapping one of Hunter's buildings opens its card (stops and entrances on top win).
-        for (const layer of ["hunter-mass", "hunter-windows"]) {
-          map.on("click", layer, (event) => {
-            const onTop = ["transit-stops", "campus-entrances"].filter((id) => map.getLayer(id));
-            if (onTop.length && map.queryRenderedFeatures(event.point, { layers: onTop }).length) return;
-            const building = String(event.features?.[0]?.properties?.building ?? "");
-            if (isCampusBuildingId(building)) onPickBuildingRef.current?.(building);
-          });
-          map.on("mouseenter", layer, () => { map.getCanvas().style.cursor = "pointer"; });
-          map.on("mouseleave", layer, () => { map.getCanvas().style.cursor = ""; });
-        }
+        const buildingLayers = ["building-labels", EXTERIOR_PICK_LAYER];
+        map.on("click", buildingLayers, (event) => {
+          const onTop = ["transit-stops", "campus-entrances"].filter((id) => map.getLayer(id));
+          if (onTop.length && map.queryRenderedFeatures(event.point, { layers: onTop }).length) return;
+          const building = String(event.features?.[0]?.properties?.building ?? "");
+          if (isCampusBuildingId(building)) onPickBuildingRef.current?.(building);
+        });
+        map.on("mouseenter", buildingLayers, () => { map.getCanvas().style.cursor = "pointer"; });
+        map.on("mouseleave", buildingLayers, () => { map.getCanvas().style.cursor = ""; });
         map.on("click", "rooms", (event) => {
           const roomId = event.features?.[0]?.properties?.roomId;
           if (roomId) onSelectRoomRef.current(String(roomId));
@@ -1155,6 +1208,7 @@ export function MapView({
           map.on("sourcedata", onData);
         });
         if (cancelled) return;
+        exterior.current = installExploreBuildings(map, () => exteriorView.current);
         setStatus("");
         setReady(true);
         if (rootRef.current) rootRef.current.dataset.ready = "1";
@@ -1191,6 +1245,8 @@ export function MapView({
     return () => {
       cancelled = true;
       observer.disconnect();
+      exterior.current?.dispose();
+      exterior.current = null;
       map.remove();
       mapRef.current = null;
       // A remount (e.g. hot reload) builds a new map; effects must wait for it to load again.
@@ -1199,9 +1255,18 @@ export function MapView({
   }, []);
 
   useEffect(() => {
+    const view = exteriorView.current;
+    view.outdoor = outdoor;
+    view.time = sceneTime;
+    view.picked = pickedBuilding;
+    exterior.current?.refresh();
+    mapRef.current?.triggerRepaint();
+  }, [outdoor, sceneTime, pickedBuilding]);
+
+  useEffect(() => {
     const map = mapRef.current;
     if (!ready || !map?.getLayer("rooms")) return;
-    setMode(map, floor, buildingId, directionMode);
+    setMode(map, floor, buildingId, directionMode, tourMode);
     map.setFilter("room-hover", NO_FEATURE);
     if (tooltipRef.current) tooltipRef.current.hidden = true;
     // Keep the 3D structure legible through the route and nearby rooms.
@@ -1233,7 +1298,7 @@ export function MapView({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [ready, floor, buildingId, directionMode]);
+  }, [ready, floor, buildingId, directionMode, tourMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1244,16 +1309,8 @@ export function MapView({
       map.setPaintProperty("context-buildings", "fill-extrusion-color", scene.neighbors);
       map.setPaintProperty("context-buildings", "fill-extrusion-opacity", scene.neighborOpacity);
     }
-    map.setPaintProperty("hunter-roofs", "fill-extrusion-color", scene.roof);
-    // setMode colors the masses and bridges for the current mode; repaint them for the scene outdoors.
-    if (outdoor) {
-      // The tapped building is drawn a shade lighter so it stands out as well as rising.
-      map.setPaintProperty("hunter-mass", "fill-extrusion-color", ["case", ["==", ["get", "building"], pickedBuilding ?? ""], "#9a6ad6", scene.facade]);
-      map.setPaintProperty("hunter-bridges", "fill-extrusion-color", scene.facade);
-    }
-    map.setLayoutProperty("hunter-windows", "visibility", outdoor && scene.litWindows ? "visible" : "none");
     paintBasemap(map, basemapLayersRef.current, sceneTime, outdoor ? weather : "clear", season, basemapOriginalsRef.current);
-  }, [ready, scene, outdoor, sceneTime, weather, season, buildingId, directionMode, pickedBuilding]);
+  }, [ready, scene, outdoor, sceneTime, weather, season]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1267,61 +1324,11 @@ export function MapView({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map) return;
-    // The tapped building rises a few meters, easing up over about 0.3 s.
-    const apply = (lift: number) => {
-      const raise = liftFor(pickedBuilding, lift);
-      map.setPaintProperty("hunter-mass", "fill-extrusion-base", raise);
-      map.setPaintProperty("hunter-mass", "fill-extrusion-height", ["+", ["get", "height"], raise]);
-      map.setPaintProperty("hunter-roofs", "fill-extrusion-base", ["+", ["get", "height"], raise]);
-      map.setPaintProperty("hunter-roofs", "fill-extrusion-height", ["+", ["get", "height"], 0.6, raise]);
-      map.setPaintProperty("hunter-windows", "fill-extrusion-base", ["+", ["get", "base"], raise]);
-      map.setPaintProperty("hunter-windows", "fill-extrusion-height", ["+", ["get", "height"], raise]);
-    };
-    if (!pickedBuilding || prefersReducedMotion()) {
-      apply(pickedBuilding ? BUILDING_LIFT_M : 0);
-      return;
-    }
-    let frame = 0;
-    const start = performance.now();
-    const rise = (now: number) => {
-      const t = Math.min(1, (now - start) / 300);
-      apply(BUILDING_LIFT_M * (1 - (1 - t) ** 3));
-      if (t < 1) frame = requestAnimationFrame(rise);
-    };
-    frame = requestAnimationFrame(rise);
-    return () => cancelAnimationFrame(frame);
-  }, [ready, pickedBuilding]);
-
-  useEffect(() => {
-    const map = mapRef.current;
-    const windows = windowsRef.current;
-    if (!ready || !map || !outdoor || !scene.litWindows || !windows.length || prefersReducedMotion()) return;
-    // Every 200 ms a few windows decide whether to be lit (busier floors more often) and fade there over ~2.5 s.
-    const levels = windows.map((window) => window.properties.lit);
-    const fading = new Map<number, number>();
-    const timer = window.setInterval(() => {
-      for (let i = 0; i < 4; i++) {
-        const window = windows[Math.floor(Math.random() * windows.length)];
-        const target = Math.random() < LIT_SHARE[window.properties.glow] ? 1 : 0;
-        if (target !== levels[window.id] && !fading.has(window.id)) fading.set(window.id, target);
-      }
-      for (const [id, target] of fading) {
-        levels[id] = Math.min(1, Math.max(0, levels[id] + (target ? 0.08 : -0.08)));
-        map.setFeatureState({ source: "hunter-windows", id }, { level: levels[id] });
-        if (levels[id] === target) fading.delete(id);
-      }
-    }, 200);
-    return () => window.clearInterval(timer);
-  }, [ready, outdoor, scene.litWindows]);
-
-  useEffect(() => {
-    const map = mapRef.current;
     if (!ready || !map?.getLayer("rooms")) return;
     map.setPaintProperty("rooms", "fill-extrusion-color", roomColor(selectedRoom, night));
     map.setFilter("room-selected-glow", selectedRoomFilter(selectedRoom, floorRef.current));
     map.setFilter("room-selected-beam", selectedRoomFilter(selectedRoom, floorRef.current));
-    map.setFilter("room-selected-label", selectedRoomFilter(selectedRoom, floorRef.current));
+    map.setFilter("room-selected-label", tourMode ? NO_FEATURE : selectedRoomFilter(selectedRoom, floorRef.current));
     if (!selectedRoom || prefersReducedMotion()) return;
 
     // Pulse only the two single-feature layers, about 30 times a second.
@@ -1337,7 +1344,7 @@ export function MapView({
     };
     frame = requestAnimationFrame(pulse);
     return () => cancelAnimationFrame(frame);
-  }, [ready, selectedRoom, night]);
+  }, [ready, selectedRoom, night, tourMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1372,15 +1379,15 @@ export function MapView({
   useEffect(() => {
     const map = mapRef.current;
     // Picking a room brings it into view; route framing below takes over in Directions.
-    if (!ready || !map || !selectedRoom || directionMode) return;
+    if (!ready || !map || !selectedRoom || directionMode || tourMode) return;
     fitRoom(map, dataRef.current, selectedRoom, floorRef.current, panelOpenRef.current);
     return () => { map.stop(); };
-  }, [ready, selectedRoom, directionMode]);
+  }, [ready, selectedRoom, directionMode, tourMode]);
 
   useEffect(() => {
     const map = mapRef.current;
     // Frame the route on this floor as soon as it is found, then each leg once guidance starts.
-    if (!ready || !map || !directionMode || !activeRoute) return;
+    if (!ready || !map || !directionMode || !activeRoute || tourMode) return;
     fitFeatures(
       map,
       dataRef.current,
@@ -1393,15 +1400,85 @@ export function MapView({
     );
     // Stop a route animation if the user leaves Directions mid-transition.
     return () => { map.stop(); };
-  }, [ready, activeRoute, activeLegIndex, directionMode]);
+  }, [ready, activeRoute, activeLegIndex, directionMode, tourMode]);
 
   useEffect(() => {
     const map = mapRef.current;
-    // Tour: show the whole walk first (framed above), then zoom in on the stop's room.
-    if (!ready || !map || !zoomToSelected || !selectedRoom || !activeRoute) return;
-    const timer = window.setTimeout(() => fitRoom(map, dataRef.current, selectedRoom, floorRef.current, panelOpenRef.current, 20.3), 2000);
-    return () => window.clearTimeout(timer);
-  }, [ready, zoomToSelected, selectedRoom, activeRoute]);
+    if (!ready || !map) return;
+    const loopLayer = map.getLayer("tour-overview-line");
+    const pinsLayer = map.getLayer("tour-pins");
+    const loopSrc = map.getSource("tour-loop") as GeoJSONSource | undefined;
+    const pinsSrc = map.getSource("tour-pins") as GeoJSONSource | undefined;
+    if (!tourMode || !tourGeoJSON) {
+      if (loopLayer) map.setLayoutProperty("tour-overview-line", "visibility", "none");
+      if (pinsLayer) map.setLayoutProperty("tour-pins", "visibility", "none");
+      return;
+    }
+    const massHeights = new Map<string, number>();
+    for (const feature of dataRef.current) {
+      if (feature.properties.kind === "mass") {
+        const b = feature.properties.building;
+        massHeights.set(b, Math.max(massHeights.get(b) ?? 0, feature.properties.height ?? 25));
+      }
+    }
+    const pinsWithElevation = {
+      ...tourGeoJSON.pins,
+      features: tourGeoJSON.pins.features.map((f) => ({
+        ...f,
+        properties: {
+          ...f.properties,
+          heightOffset: outdoor ? (massHeights.get(f.properties.building) ?? 25) + 2 : f.properties.base + 1.4,
+        },
+      })),
+    };
+    let cancelled = false;
+    void ensureTourPinImages(map, tourGeoJSON).then(() => {
+      if (cancelled) return;
+      loopSrc?.setData(tourGeoJSON.loop);
+      pinsSrc?.setData(pinsWithElevation as unknown as GeoJSON.FeatureCollection);
+      if (loopLayer) map.setLayoutProperty("tour-overview-line", "visibility", tourOverview ? "visible" : "none");
+      if (pinsLayer) {
+        map.setLayoutProperty("tour-pins", "visibility", "visible");
+        map.setFilter("tour-pins", outdoor
+          ? ["any", ["==", ["get", "optional"], false], ["==", ["get", "status"], "current"]]
+          : ["==", ["get", "level"], floor ?? 1]);
+      }
+    });
+    return () => { cancelled = true; };
+  }, [ready, tourMode, tourOverview, tourGeoJSON, outdoor, floor]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map || !tourMode) return;
+    if (tourOverview) {
+      fitFeatures(map, dataRef.current, null, null, panelOpenRef.current, null, null, false);
+      return () => { map.stop(); };
+    }
+    if (tourCameraMode === "route" && activeRoute) {
+      const floorLegs = activeRoute.legs.filter((l) => l.level === floor);
+      const routeBox = bboxOfCoords(floorLegs.flatMap((l) => l.coordinates));
+      if (routeBox) {
+        fitElevated(map, routeBox, levelHeight(floor ?? 1), 45, cameraPadding(map, panelOpenRef.current), 18.6);
+      } else {
+        fitFeatures(map, dataRef.current, floor, null, panelOpenRef.current, activeRoute, null, true);
+      }
+      return () => { map.stop(); };
+    }
+    if (selectedRoom && fitRoom(map, dataRef.current, selectedRoom, floor, panelOpenRef.current, 18.9, { centerOnRoom: true, pitch: 45 })) {
+      return () => { map.stop(); };
+    }
+    const currentPin = tourGeoJSONRef.current?.pins.features.find((f) => f.properties.status === "current");
+    if (currentPin) {
+      const [lng, lat] = currentPin.geometry.coordinates;
+      const box: [number, number, number, number] = [lng - 0.00028, lat - 0.00022, lng + 0.00028, lat + 0.00022];
+      fitElevated(map, box, currentPin.properties.base, 45, cameraPadding(map, panelOpenRef.current), 18.7);
+      return () => { map.stop(); };
+    }
+    if (activeRoute) {
+      fitFeatures(map, dataRef.current, floor, null, panelOpenRef.current, activeRoute, null, true);
+    }
+    return () => { map.stop(); };
+  }, [ready, tourMode, tourOverview, tourCameraMode, selectedRoom, floor, activeRoute]);
 
   return (
     <div className="relative h-full min-h-0 w-full">
@@ -1418,14 +1495,14 @@ export function MapView({
           onSeason={setSeason}
           dayNightOnly={!outdoor}
           // Step-by-step guidance hides the sheet and shows the trip summary at the bottom instead.
-          className={`absolute left-3 z-20 transition-[bottom] md:left-1/2 md:-translate-x-1/2 ${activeLegIndex != null ? "bottom-[220px] md:bottom-28" : "bottom-[calc(min(var(--sheet-h,46dvh),70dvh)+12px)] md:bottom-4"}`}
+          className={`absolute left-3 z-20 transition-[bottom] md:left-1/2 md:-translate-x-1/2 ${tourMode ? "hidden md:flex md:bottom-4" : activeLegIndex != null ? "bottom-[220px] md:bottom-28" : "bottom-[calc(min(var(--sheet-h,46dvh),70dvh)+12px)] md:bottom-4"}`}
         />
       ) : null}
       <div
         ref={tooltipRef}
         hidden
         aria-hidden="true"
-        className="pointer-events-none absolute top-0 left-0 z-10 max-w-56 truncate rounded-lg border border-white/60 bg-white/85 px-2.5 py-1 text-xs font-medium text-slate-800 shadow-md backdrop-blur-md"
+        className="smoked-glass pointer-events-none absolute top-0 left-0 z-10 max-w-56 truncate rounded-lg px-2.5 py-1 text-xs font-medium text-slate-800"
       />
       {status ? (
         <p className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6 text-center text-sm text-[#3f3b36]">

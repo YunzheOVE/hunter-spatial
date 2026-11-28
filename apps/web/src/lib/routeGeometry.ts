@@ -320,8 +320,12 @@ export function routeToGeoJSON(route: RouteResult | null | undefined): RouteGeoJ
   };
 
   // 3. Build transition markers (elevators, stairs, skybridges)
+  // A transition that sits on the start or end pin (e.g. a tour stop on the skybridge) would draw its label on top of the pin's.
+  const nearPin = ([lng, lat]: [number, number], [pinLng, pinLat]: [number, number]) =>
+    Math.hypot((lng - pinLng) * 111320 * Math.cos((lat * Math.PI) / 180), (lat - pinLat) * 111320) < 3;
   for (let i = 0; i < route.transitions.length; i++) {
     const tr = route.transitions[i];
+    if (nearPin(tr.location, startCoord) || nearPin(tr.location, destCoord)) continue;
     const trBase = Math.max(0, (tr.fromLevel - 1) * STOREY_HEIGHT);
     let label = "Transit";
     if (tr.type === "bridge") {

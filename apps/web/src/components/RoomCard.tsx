@@ -5,10 +5,10 @@ import type { ApprovedPanorama } from "@/lib/panorama";
 import type { RoomMedia } from "@/lib/roomMedia";
 import { Glyph } from "./WayfindingIcon";
 
-const actionClass = "flex w-20 flex-col items-center gap-1 text-xs font-medium whitespace-nowrap text-[#5b238a]";
-const circleBase = "flex h-10 w-10 items-center justify-center rounded-full border";
-const circleClass = `${circleBase} border-[#d3c3e3] bg-white/50`;
-const pillClass = "absolute bottom-3 left-3 flex h-8 items-center gap-1.5 rounded-full bg-white/90 px-3 text-xs font-semibold text-[#1f1f1f] shadow-[0_1px_3px_rgba(0,0,0,.3)] hover:bg-white";
+const actionClass = "flex w-16 flex-col items-center gap-1 text-[11px] font-medium whitespace-nowrap text-[#5b238a]";
+const circleBase = "flex h-9 w-9 items-center justify-center rounded-full border";
+const circleClass = `${circleBase} border-black/10 bg-white/85`;
+const pillClass = "smoked-glass absolute bottom-2.5 left-2.5 flex h-7 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold text-[#1f1f1f] hover:bg-white";
 const tileClass = "h-16 w-24 shrink-0 overflow-hidden rounded-[10px]";
 export const CAMPUS_ADDRESS = "695 Park Ave, New York, NY 10065";
 
@@ -75,28 +75,28 @@ export function RoomCard({ id, locationId, name, building, level, media, stepFre
     <section aria-label={`Room ${id}`} className="text-[#1f1f1f]">
       {/* The photo banner only appears when there is a photo, so empty rooms keep the card short. */}
       {heroImage ? (
-        <div className="relative h-32 overflow-hidden">
+        <div className="relative h-28 overflow-hidden">
           {photoControl("absolute inset-0", <>
             {/* Campus assets have no fixed dimensions; crop only the preview. */}
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={heroImage} alt="" className="h-full w-full object-cover" />
           </>)}
-          {approved?.isDemo ? <span className="absolute top-2 right-2 rounded-full bg-amber-50/95 px-2.5 py-1 text-[11px] font-medium text-amber-950">Example photo</span> : null}
-          {hasPanorama ? panoramaControl(pillClass, <><Glyph size={16}><ellipse cx="12" cy="12" rx="9" ry="4" /><path d="M12 3a4 9 0 0 1 0 18" /></Glyph>View in 360°</>) : null}
+          {approved?.isDemo ? <span className="absolute top-2 right-2 rounded-full bg-amber-50/90 px-2.5 py-1 text-[11px] font-medium text-amber-950">Example photo</span> : null}
+          {hasPanorama ? panoramaControl(pillClass, <><Glyph size={15}><ellipse cx="12" cy="12" rx="9" ry="4" /><path d="M12 3a4 9 0 0 1 0 18" /></Glyph>View in 360°</>) : null}
         </div>
       ) : null}
 
-      <div className="flex items-start gap-3 px-5 pt-3 pb-2">
+      <div className="flex items-start gap-2.5 px-4 pt-3 pb-2">
         <div className="min-w-0 flex-1">
-          <h2 className="text-xl font-semibold tracking-[-0.01em]">{title}</h2>
-          <p className="mt-0.5 text-[13px] text-[#5f6368]">{title !== id ? `${id} · ` : ""}{building} · {levelLabel}</p>
+          <h2 className="text-lg font-semibold tracking-[-0.01em]">{title}</h2>
+          <p className="mt-0.5 text-xs text-[#5f6368]">{title !== id ? `${id} · ` : ""}{building} · {levelLabel}</p>
         </div>
-        <button type="button" onClick={onClose} aria-label="Close room details" className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-black/5 text-[#5f6368] hover:bg-black/10">
-          <Glyph><path d="M6 6l12 12M18 6 6 18" /></Glyph>
+        <button type="button" onClick={onClose} aria-label="Close room details" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 text-[#5f6368] hover:bg-black/10">
+          <Glyph size={16}><path d="M6 6l12 12M18 6 6 18" /></Glyph>
         </button>
       </div>
 
-      <div className="flex justify-between px-4 pb-3">
+      <div className="flex justify-between px-3.5 pb-2.5">
         <button type="button" onClick={onDirections} className={actionClass}>
           <span className={`${circleBase} border-[#5b238a] bg-[#5b238a] text-white`}><Glyph><path d="M12 2 2 12l10 10 10-10z" /><path d="M9 14v-2a2 2 0 0 1 2-2h4" /><path d="m13 8 2 2-2 2" /></Glyph></span>
           Directions

@@ -1,3 +1,4 @@
+import { STOREY_HEIGHT } from "./campusLevels";
 import type { RoutingGraphData } from "./pathfinding";
 
 export type TourStop = {
@@ -76,3 +77,104 @@ export const TOUR_STOPS: TourStop[] = [
     body: "Find student clubs, campus events and a place to hang out between classes in Thomas Hunter Hall. Look for the game room and Undergraduate Student Government on this floor.",
   },
 ];
+
+export const MAIN_TOUR_STOPS = TOUR_STOPS.filter((stop) => !stop.optional);
+
+/** Returns a short stop badge such as "1" for main stops or "5a" for optional detours. */
+export function tourStopNumber(index: number): string {
+  const stop = TOUR_STOPS[index];
+  if (!stop) return "";
+  if (!stop.optional) {
+    return String(MAIN_TOUR_STOPS.indexOf(stop) + 1);
+  }
+  let parentIndex = index - 1;
+  while (parentIndex >= 0 && TOUR_STOPS[parentIndex].optional) parentIndex--;
+  const parentNum = parentIndex >= 0 ? MAIN_TOUR_STOPS.indexOf(TOUR_STOPS[parentIndex]) + 1 : 0;
+  const offset = index - parentIndex - 1;
+  return `${parentNum}${String.fromCharCode(97 + offset)}`;
+}
+
+/** Navigation indices and progress metadata for a stop in TOUR_STOPS. */
+export function tourStopMeta(index: number) {
+  const stop = TOUR_STOPS[index];
+  const nextMainIndex = TOUR_STOPS.findIndex((candidate, i) => i > index && !candidate.optional);
+  const prevMainIndex = TOUR_STOPS.findLastIndex((candidate, i) => i < index && !candidate.optional);
+  const parentIndex = stop?.optional ? prevMainIndex : index;
+  const progress = MAIN_TOUR_STOPS.indexOf(TOUR_STOPS[parentIndex]) + 1;
+  const detourIndex = TOUR_STOPS[index + 1]?.optional ? index + 1 : -1;
+  return { prevMainIndex, nextMainIndex, parentIndex, progress, detourIndex };
+}
+
+export type TourPinFeature = {
+  type: "Feature";
+  geometry: { type: "Point"; coordinates: [number, number] };
+  properties: {
+    index: number;
+    number: string;
+    title: string;
+    roomId: string;
+    building: string;
+    level: number;
+    base: number;
+    optional: boolean;
+    status: "current" | "done" | "upcoming";
+  };
+};
+
+export type TourOverlayGeoJSON = {
+  pins: { type: "FeatureCollection"; features: TourPinFeature[] };
+  loop: {
+    type: "FeatureCollection";
+    features: { type: "Feature"; geometry: { type: "LineString"; coordinates: [number, number][] }; properties: Record<string, never> }[];
+  };
+};
+
+/** GeoJSON pins for all tour stops plus the campus overview loop connecting main stops. */
+export function tourOverlayGeoJSON(
+  rawGraph: RoutingGraphData,
+  currentIndex: number,
+  overview: boolean,
+): TourOverlayGeoJSON {
+  const graph = tourGraph(rawGraph);
+  const pins: TourPinFeature[] = [];
+  const loopCoords: [number, number][] = [];
+
+  TOUR_STOPS.forEach((stop, index) => {
+    const room = graph.rooms[stop.roomId];
+    const node = room ? graph.nodes[room.nodeId] : undefined;
+    if (!room || !node) return;
+    if (!stop.optional) loopCoords.push(node.coordinates);
+    const status: "current" | "done" | "upcoming" = overview
+      ? "upcoming"
+      : index === currentIndex
+        ? "current"
+        : index < currentIndex && !stop.optional
+          ? "done"
+          : "upcoming";
+    pins.push({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: node.coordinates },
+      properties: {
+        index,
+        number: tourStopNumber(index),
+        title: stop.title,
+        roomId: stop.roomId,
+        building: room.building,
+        level: room.level,
+        base: Math.max(0, (room.level - 1) * STOREY_HEIGHT),
+        optional: Boolean(stop.optional),
+        status,
+      },
+    });
+  });
+
+  return {
+    pins: { type: "FeatureCollection", features: pins },
+    loop: {
+      type: "FeatureCollection",
+      features: loopCoords.length >= 2
+        ? [{ type: "Feature", geometry: { type: "LineString", coordinates: loopCoords }, properties: {} }]
+        : [],
+    },
+  };
+}

@@ -4,7 +4,7 @@ import { useState } from "react";
 import type { CampusBuildingId } from "@/lib/campusLevels";
 
 const BUILDING_OPTIONS: { id: CampusBuildingId | null; short: string; name: string }[] = [
-  { id: null, short: "ALL", name: "All buildings" },
+  { id: null, short: "BLDGS", name: "All buildings" },
   { id: "N", short: "NORTH", name: "North Building" },
   { id: "E", short: "EAST", name: "East Building" },
   { id: "W", short: "WEST", name: "West Building" },
@@ -34,7 +34,7 @@ export function LevelControl({ levels, floor, onSelect, buildingId = null, onSel
   const building = BUILDING_OPTIONS.find((option) => option.id === buildingId) ?? BUILDING_OPTIONS[0];
 
   return (
-    <nav aria-label="Campus levels" className={`absolute right-3 z-30 rounded-[14px] border border-white/60 bg-white/60 p-1 shadow-[0_1px_3px_rgba(60,64,67,.25),0_4px_12px_rgba(60,64,67,.12)] backdrop-blur-md backdrop-saturate-150 md:right-4 md:p-1.5 ${className}`}>
+    <nav aria-label="Campus levels" className={`smoked-glass absolute right-3 z-30 rounded-[14px] p-1 md:right-4 md:p-1.5 ${className}`}>
       {/* Phones: collapsed to the current level so the column doesn't cover the map; desktop always shows everything. */}
       <button type="button" aria-expanded={mobileOpen} aria-controls="campus-level-panel" aria-label={mobileOpen ? "Hide level picker" : `Show level picker. Current: ${floor == null ? "outdoor campus" : floor === 0 ? "Concourse" : `Level ${floor}`}`} onClick={() => setMobileOpen(!mobileOpen)} className={`${buttonStyle} w-full md:hidden ${mobileOpen ? "text-[#5f6368] hover:bg-black/5" : "bg-[#5b238a] text-white"}`}>
         {mobileOpen ? <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg> : floor == null ? buildingIcon : floor === 0 ? "C" : floor}
@@ -42,11 +42,12 @@ export function LevelControl({ levels, floor, onSelect, buildingId = null, onSel
       <div id="campus-level-panel" className={mobileOpen ? "" : "hidden md:block"}>
       {onSelectBuilding ? (
         <div className="relative">
-          <button type="button" aria-haspopup="true" aria-expanded={buildingMenu} aria-label={`Choose building: ${building.name}`} onClick={() => setBuildingMenu(!buildingMenu)} className="flex h-8 w-full items-center justify-center rounded-lg text-[10px] font-bold tracking-wider text-[#5b238a] hover:bg-black/5">
-            {building.short}
+          <button type="button" aria-haspopup="true" aria-expanded={buildingMenu} aria-label={`Choose building: ${building.name}`} onClick={() => setBuildingMenu(!buildingMenu)} className="flex h-8 w-full items-center justify-center gap-0.5 rounded-lg px-1 text-[10px] font-bold tracking-wider text-[#5b238a] hover:bg-black/5">
+            <span>{building.short}</span>
+            <svg aria-hidden="true" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="m6 9 6 6 6-6" /></svg>
           </button>
           {buildingMenu ? (
-            <ul className="absolute top-0 right-full mr-2 w-48 rounded-xl border border-white/60 bg-white/70 py-1 shadow-[0_1px_3px_rgba(60,64,67,.25),0_4px_12px_rgba(60,64,67,.12)] backdrop-blur-md">
+            <ul className="smoked-glass absolute top-0 right-full mr-2 w-44 rounded-xl py-1">
               {BUILDING_OPTIONS.map((option) => (
                 <li key={option.short}>
                   <button type="button" aria-pressed={option.id === buildingId} onClick={() => { onSelectBuilding(option.id); setBuildingMenu(false); }} className={`flex min-h-11 w-full items-center px-4 text-left text-sm hover:bg-[#5b238a]/10 ${option.id === buildingId ? "font-semibold text-[#5b238a]" : "text-[#1f1f1f]"}`}>
@@ -74,13 +75,14 @@ export function LevelControl({ levels, floor, onSelect, buildingId = null, onSel
         <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="m6 9 6 6 6-6" /></svg>
       </button>
       <button type="button" aria-expanded={expanded} aria-controls="campus-level-options" aria-label={expanded ? "Collapse campus levels" : "Show all campus levels"} onClick={() => setExpanded(!expanded)} className="hidden min-h-8 w-full rounded-lg text-xs font-semibold text-[#5b238a] hover:bg-black/5 md:block">
-        {expanded ? "Less" : "All"}
+        {expanded ? "Less" : "More"}
       </button>
       {onOutdoor ? (
         <>
           <span className="mx-auto my-1 block h-px w-8 bg-[#e8eaed]" />
-          <button type="button" aria-label="Outdoor campus" aria-pressed={floor == null} title={floor == null ? "Back to indoor floors" : "Outdoor view"} onClick={() => floor == null ? onSelect(levels.includes(1) ? 1 : levels[0]) : onOutdoor()} className={`${buttonStyle} w-full ${floor == null ? "bg-[#5b238a] text-white" : "text-[#3c4043] hover:bg-black/5"}`}>
+          <button type="button" aria-label="Outdoor campus" aria-pressed={floor == null} title={floor == null ? "Back to indoor floors" : "3D Campus view"} onClick={() => floor == null ? onSelect(levels.includes(1) ? 1 : levels[0]) : onOutdoor()} className={`${buttonStyle} w-full flex-col gap-0.5 py-1 ${floor == null ? "bg-[#5b238a] text-white" : "text-[#3c4043] hover:bg-black/5"}`}>
             {buildingIcon}
+            <span className="text-[9px] font-bold leading-none tracking-wide uppercase">3D</span>
           </button>
         </>
       ) : null}

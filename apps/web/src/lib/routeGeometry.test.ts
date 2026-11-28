@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRoute, type RoutingGraphData } from "./pathfinding";
 import { routeArrows, routeToGeoJSON, smoothRoutePolyline } from "./routeGeometry";
+import { TOUR_STOPS, tourGraph } from "./tour";
 
 const graphPath = path.resolve(__dirname, "../../public/data/routing-graph.json");
 const rawJson = fs.readFileSync(graphPath, "utf-8");
@@ -79,5 +80,13 @@ describe("Route Geometry Converter", () => {
 
     expect(arrows(2.5).features[0].geometry.coordinates[0]).not.toEqual(first.geometry.coordinates[0]);
     expect(arrows(5).features[0].geometry.coordinates[0]).toEqual(first.geometry.coordinates[0]);
+  });
+
+  it("drops a transition label that sits on the end pin (tour skybridge stop)", () => {
+    const skybridge = TOUR_STOPS.find((stop) => stop.roomId.startsWith("Skybridge"))!;
+    const route = findRoute(tourGraph(testGraphData), "W304", skybridge.roomId);
+    expect(route?.transitions.some((t) => t.type === "bridge")).toBe(true);
+    const kinds = routeToGeoJSON(route).markers.features.map((f) => f.properties.kind);
+    expect(kinds).toEqual(["start", "destination"]);
   });
 });

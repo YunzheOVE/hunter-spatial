@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRoute, type RoutingGraphData } from "./pathfinding";
-import { TOUR_STOPS, tourGraph } from "./tour";
+import { MAIN_TOUR_STOPS, TOUR_STOPS, tourGraph, tourOverlayGeoJSON, tourStopMeta, tourStopNumber } from "./tour";
 
 const floorRooms = new Set(
   (JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../public/data/hunter-floors.geojson"), "utf-8")) as { features: { properties: { kind: string; roomId?: string } }[] })
@@ -31,5 +31,24 @@ describe("first-week tour", () => {
       if (stop.optional) legs.push([TOUR_STOPS[i - 1].roomId, stop.roomId], [stop.roomId, TOUR_STOPS[i + 1].roomId]);
     });
     for (const [from, to] of legs) expect(findRoute(graph, from, to, { accessibleOnly }), `${from} → ${to}`).not.toBeNull();
+  });
+
+  it("assigns readable stop numbers, detour links, and GeoJSON pins", () => {
+    expect(tourStopNumber(0)).toBe("1");
+    expect(tourStopNumber(4)).toBe("5");
+    expect(tourStopNumber(5)).toBe("5a");
+    expect(tourStopNumber(6)).toBe("6");
+
+    const detourMeta = tourStopMeta(5);
+    expect(detourMeta.parentIndex).toBe(4);
+    expect(detourMeta.prevMainIndex).toBe(4);
+    expect(detourMeta.nextMainIndex).toBe(6);
+
+    const overlay = tourOverlayGeoJSON(graph, 3, false);
+    expect(overlay.pins.features).toHaveLength(TOUR_STOPS.length);
+    expect(overlay.pins.features[3].properties.status).toBe("current");
+    expect(overlay.pins.features[0].properties.status).toBe("done");
+    expect(overlay.pins.features[4].properties.status).toBe("upcoming");
+    expect(overlay.loop.features[0].geometry.coordinates).toHaveLength(MAIN_TOUR_STOPS.length);
   });
 });

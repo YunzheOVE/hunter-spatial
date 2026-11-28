@@ -7,9 +7,9 @@ import { coverageError, MAX_PANORAMA_BYTES, type SessionUser, type Submission } 
 import { PanoramaPreviewModal } from "./PanoramaDialog";
 import { UserLogin } from "./UserLogin";
 
-const inputClass = "mt-1.5 min-h-11 w-full rounded-[10px] border-0 bg-black/5 px-3.5 py-2.5 text-[15px] text-[#1f1f1f]";
-const primaryClass = "min-h-11 rounded-full bg-[#5b238a] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#4b1d72] disabled:opacity-50";
-const secondaryClass = "min-h-11 rounded-full border border-[#d3c3e3] bg-white/70 px-4 py-2 text-sm font-semibold text-[#5b238a] disabled:opacity-50";
+const inputClass = "mt-1.5 min-h-10 w-full rounded-[10px] border border-black/10 bg-white/85 px-3 py-2 text-sm text-[#1f1f1f]";
+const primaryClass = "min-h-10 rounded-full bg-[#5b238a] px-4 py-2 text-sm font-semibold text-white hover:bg-[#4b1d72] disabled:opacity-50";
+const secondaryClass = "min-h-10 rounded-full border border-black/10 bg-white/85 px-3.5 py-1.5 text-sm font-semibold text-[#5b238a] hover:bg-white disabled:opacity-50";
 
 class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
