@@ -370,7 +370,7 @@ const BADGE_ICONS: Record<string, [color: string, icon: string]> = {
   "badge-elevator": ["#2563eb", '<rect x="5" y="2" width="14" height="20" rx="2"/><path d="m9 9 3-3 3 3M9 15l3 3 3-3"/>'],
   "badge-restroom-men": ["#2563eb", '<g fill="#fff" stroke="none"><circle cx="12" cy="4.5" r="2.3"/><path d="M9.5 8.5h5a1.5 1.5 0 0 1 1.5 1.5v5.5h-2v6.5h-4v-6.5H8V10a1.5 1.5 0 0 1 1.5-1.5z"/></g>'],
   "badge-restroom-women": ["#ec4899", '<g fill="#fff" stroke="none"><circle cx="12" cy="4.5" r="2.3"/><path d="M10 8.5h4l3 8h-3v5.5h-4v-5.5H7z"/></g>'],
-  "badge-restroom": ["#15803d", '<g fill="#fff" stroke="none"><circle cx="7.5" cy="4.5" r="2"/><path d="M5.5 8h4a1 1 0 0 1 1 1v5h-1.5v7h-3v-7H4.5V9a1 1 0 0 1 1-1z"/><circle cx="16.5" cy="4.5" r="2"/><path d="M15 8h3l2.5 7H18v6h-3v-6h-2.5z"/></g>'],
+  "badge-restroom": ["#1d6fa8", '<g fill="#fff" stroke="none"><circle cx="7.5" cy="4.5" r="2"/><path d="M5.5 8h4a1 1 0 0 1 1 1v5h-1.5v7h-3v-7H4.5V9a1 1 0 0 1 1-1z"/><circle cx="16.5" cy="4.5" r="2"/><path d="M15 8h3l2.5 7H18v6h-3v-6h-2.5z"/></g>'],
 };
 
 function badgeSvg(color: string, icon: string): string {
@@ -452,7 +452,17 @@ const INDOOR_COLORS: Record<string, [day: ExpressionSpecification | string, nigh
 };
 
 function roomColor(selectedRoom: string | null, night = false): ExpressionSpecification {
-  const base: ExpressionSpecification = ["coalesce", ["get", "color"], "#ffffff"];
+  // Source venue colors are saturated, and restroom green (#45a862) reads like the selected-room green; map them to pastels.
+  const base: ExpressionSpecification = [
+    "match",
+    ["get", "color"],
+    "#45a862", "#8fc1e6", // restrooms → sky blue
+    "#ffc72a", "#fbe3a0",
+    "#916db8", "#cdbbe0",
+    "#ff9900", "#fcd09a",
+    "#5f259f", "#b9a3d6",
+    ["coalesce", ["get", "color"], "#ffffff"],
+  ];
   return [
     "case",
     ["==", ["get", "roomId"], selectedRoom ?? ""],
