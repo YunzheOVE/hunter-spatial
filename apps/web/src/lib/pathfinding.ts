@@ -66,18 +66,19 @@ export type FindRouteOptions = {
 };
 
 const STOREY_HEIGHT_M = 3.5;
-const WALKING_SPEED_MPS = 1.2; // ~4.3 km/h average indoor walk speed
-// Vertical travel per storey (~3.5 m incl. landings); stairs follow typical pedestrian stair speeds.
-const STAIRS_UP_S_PER_FLOOR = 16;
-const STAIRS_DOWN_S_PER_FLOOR = 11;
-const ESCALATOR_S_PER_FLOOR = 10;
-const ELEVATOR_WAIT_S = 30; // average wait for a car
-const ELEVATOR_S_PER_FLOOR = 4;
+const WALKING_SPEED_MPS = 1.0; // crowded corridors, doors and turns slow the ~1.2 m/s free walk
+// Vertical travel per storey (~3.5 m incl. landings), slowed for crowded stairwells.
+const STAIRS_UP_S_PER_FLOOR = 22;
+const STAIRS_DOWN_S_PER_FLOOR = 14;
+const ESCALATOR_S_PER_FLOOR = 15; // includes walking around to the next escalator bank
+const ELEVATOR_WAIT_S = 90; // average wait for a car; much longer between classes
+const ELEVATOR_S_PER_FLOOR = 6; // includes stops at intermediate floors
+const BRIDGE_CROSSING_S = 60; // congestion on the skybridges between buildings
 const ROOM_PASSTHROUGH_PENALTY_S = 420; // avoid cutting through private rooms/classrooms
 
 /** Seconds to traverse one link; drives both route choice and the time estimate. */
 export function edgeSeconds(type: string, horizontalMeters: number, fromLevel: number, toLevel: number): number {
-  const walk = horizontalMeters / WALKING_SPEED_MPS;
+  const walk = horizontalMeters / WALKING_SPEED_MPS + (type === "bridge" ? BRIDGE_CROSSING_S : 0);
   const floors = Math.abs(toLevel - fromLevel);
   if (!floors) return walk;
   if (type === "elevator") return walk + ELEVATOR_WAIT_S + floors * ELEVATOR_S_PER_FLOOR;

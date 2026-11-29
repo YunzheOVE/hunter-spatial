@@ -259,18 +259,22 @@ describe("Client-side Pathfinding Engine", () => {
 
 describe("travel time model", () => {
   it("charges stairs and elevators per floor instead of as flat walking distance", () => {
-    expect(edgeSeconds("walk", 12, 3, 3)).toBe(10);
-    expect(edgeSeconds("stairs", 0, 18, 7)).toBe(121);
-    expect(edgeSeconds("stairs", 0, 7, 18)).toBe(176);
-    expect(edgeSeconds("elevator", 0, 7, 18)).toBe(74);
+    expect(edgeSeconds("walk", 12, 3, 3)).toBe(12);
+    expect(edgeSeconds("bridge", 12, 3, 3)).toBe(72);
+    expect(edgeSeconds("stairs", 0, 18, 7)).toBe(154);
+    expect(edgeSeconds("stairs", 0, 7, 18)).toBe(242);
+    expect(edgeSeconds("elevator", 0, 7, 18)).toBe(156);
   });
 
-  it("prefers elevators for long vertical trips and estimates realistic time", () => {
-    const route = findRoute(testGraphData, "E1802", "W1804");
+  it("makes stairs faster for short climbs and the elevator faster for long ones", () => {
+    expect(edgeSeconds("stairs", 0, 3, 6)).toBeLessThan(edgeSeconds("elevator", 0, 3, 6));
+    expect(edgeSeconds("elevator", 0, 3, 13)).toBeLessThan(edgeSeconds("stairs", 0, 3, 13));
+  });
+
+  it("estimates realistic time for a cross-building trip", () => {
+    const route = findRoute(testGraphData, "W1503", "N302");
     expect(route).not.toBeNull();
     if (!route) return;
-    const longStairs = route.transitions.filter((t) => t.type === "stairs" && Math.abs(t.toLevel - t.fromLevel) > 3);
-    expect(longStairs).toHaveLength(0);
-    expect(route.estimatedSeconds).toBeGreaterThan(180);
+    expect(route.estimatedSeconds).toBeGreaterThan(6 * 60);
   });
 });
