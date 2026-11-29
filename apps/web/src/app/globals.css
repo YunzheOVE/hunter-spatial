@@ -145,3 +145,9 @@ button:focus-visible, a:focus-visible, select:focus-visible {
   font-size: 18px;
   color: #5f6368;
 }
+
+/* A tour stamp lands: drops in large and settles. */
+@keyframes stamp {
+  from { transform: scale(1.7); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}

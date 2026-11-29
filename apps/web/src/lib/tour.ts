@@ -178,3 +178,32 @@ export function tourOverlayGeoJSON(
     },
   };
 }
+
+/** Main tour stops the student has reached, and when they finished all of them (ISO date). */
+export type TourStamps = { stops: string[]; finishedAt: string | null };
+const STAMPS_KEY = "hunter-spatial:tour-stamps";
+const NO_STAMPS: TourStamps = { stops: [], finishedAt: null };
+
+/** Stamp a main stop; detours earn no stamp. Returns the same object when nothing changed. */
+export function withStamp(stamps: TourStamps, roomId: string, date: Date): TourStamps {
+  if (stamps.stops.includes(roomId) || !MAIN_TOUR_STOPS.some((stop) => stop.roomId === roomId)) return stamps;
+  const stops = [...stamps.stops, roomId];
+  const finished = MAIN_TOUR_STOPS.every((stop) => stops.includes(stop.roomId));
+  return { stops, finishedAt: stamps.finishedAt ?? (finished ? date.toISOString() : null) };
+}
+
+/** Stamps live on this device only, so a missing or blocked store just means none yet. */
+export function readStamps(): TourStamps {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STAMPS_KEY) ?? "null");
+    return Array.isArray(saved?.stops) ? { stops: saved.stops.filter((id: unknown) => typeof id === "string"), finishedAt: typeof saved.finishedAt === "string" ? saved.finishedAt : null } : NO_STAMPS;
+  } catch {
+    return NO_STAMPS;
+  }
+}
+
+export function saveStamps(stamps: TourStamps) {
+  try {
+    localStorage.setItem(STAMPS_KEY, JSON.stringify(stamps));
+  } catch {}
+}

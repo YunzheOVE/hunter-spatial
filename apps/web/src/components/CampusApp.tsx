@@ -4,6 +4,7 @@ import dynamic from "next/dynamic";
 import { RoomCard } from "./RoomCard";
 import { BuildingCard, type CampusEntrance } from "./BuildingCard";
 import { PanoramaModal } from "./PanoramaModal";
+import { ClassCountdown } from "./ClassCountdown";
 import { TourPanel } from "./TourPanel";
 import { UploadPanel } from "./UploadPanel";
 import { LevelControl } from "./LevelControl";
@@ -902,6 +903,7 @@ export function CampusApp() {
               <Glyph size={18}>{ICONS.start}</Glyph>Start
             </button>
           </div>
+          <ClassCountdown walkMinutes={routeMinutes} />
           <div className="border-t border-black/10">{stepList}</div>
         </>
       ) : null}

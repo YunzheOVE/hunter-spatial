@@ -20,7 +20,7 @@ it.each([
     on: vi.fn(),
     off: vi.fn(),
   } as unknown as MapLibreMap;
-  const exterior = installExploreBuildings(map, () => ({ outdoor, time: "day", picked: null }));
+  const exterior = installExploreBuildings(map, () => ({ outdoor, time: "day", picked: null, holiday: false }));
   expect(fetch).toHaveBeenCalledTimes(load ? 1 : 0);
   exterior.dispose();
 });

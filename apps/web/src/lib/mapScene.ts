@@ -81,12 +81,66 @@ export function sceneStyle(time: TimeOfDay, weather: Weather): SceneStyle {
   };
 }
 
-/** Default time of day from the viewer's clock. */
-// shortcut: fixed hours ignore the season's sunset time; use a sun-position calculation if that matters.
-export function timeOfDayForHour(hour: number): TimeOfDay {
-  if (hour >= 6 && hour < 16) return "day";
-  if (hour >= 16 && hour < 19) return "golden";
-  return "night";
+/** Hunter College's campus, for sun position and live weather. */
+export const HUNTER_LOCATION = { lat: 40.7685, lon: -73.9646 };
+
+const RAD = Math.PI / 180;
+
+/** Sun elevation in degrees above the horizon (low-precision solar position, good to about a degree). */
+export function sunElevation(date: Date, { lat, lon } = HUNTER_LOCATION): number {
+  const d = date.getTime() / 86400000 + 2440587.5 - 2451545;
+  const anomaly = (357.529 + 0.98560028 * d) * RAD;
+  const longitude = (280.459 + 0.98564736 * d + 1.915 * Math.sin(anomaly) + 0.02 * Math.sin(2 * anomaly)) * RAD;
+  const tilt = (23.439 - 0.00000036 * d) * RAD;
+  const rightAscension = Math.atan2(Math.cos(tilt) * Math.sin(longitude), Math.cos(longitude));
+  const declination = Math.asin(Math.sin(tilt) * Math.sin(longitude));
+  const siderealHours = (18.697374558 + 24.06570982441908 * d) % 24;
+  const hourAngle = (siderealHours * 15 + lon) * RAD - rightAscension;
+  return Math.asin(Math.sin(lat * RAD) * Math.sin(declination) + Math.cos(lat * RAD) * Math.cos(declination) * Math.cos(hourAngle)) / RAD;
+}
+
+/** Day while the sun is over 6°, golden hour down to 4° below the horizon, then night. */
+export function timeOfDayForSun(elevation: number): TimeOfDay {
+  return elevation > 6 ? "day" : elevation > -4 ? "golden" : "night";
+}
+
+/** The month in New York (0 = January), whatever the viewer's time zone. */
+export function newYorkMonth(date: Date): number {
+  return Number(new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", month: "numeric" }).format(date)) - 1;
+}
+
+/** Scene weather for an Open-Meteo (WMO) weather code. */
+export function weatherForCode(code: number): Weather {
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return "snow";
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) return "rain";
+  return "clear";
+}
+
+/** A light color wash over the outdoor map so each season reads at a glance, not only in the parks. */
+export const SEASON_TINT: Record<Season, string> = {
+  spring: "linear-gradient(to bottom, rgba(255,190,215,.16), rgba(200,240,200,.06) 60%, transparent)",
+  summer: "linear-gradient(to bottom, rgba(255,214,120,.14), rgba(140,210,120,.06) 65%, transparent)",
+  autumn: "linear-gradient(to bottom, rgba(236,140,50,.18), rgba(200,110,40,.07) 60%, transparent)",
+  winter: "linear-gradient(to bottom, rgba(150,190,255,.18), rgba(200,220,255,.07) 60%, transparent)",
+};
+
+/** Indoors golden hour only warms the view slightly, so floor plan colors stay readable. */
+export const INDOOR_GOLDEN_OVERLAY = "linear-gradient(to bottom, rgba(255,150,70,.12), rgba(255,190,120,.04) 60%, transparent)";
+
+// Park Avenue's center median from East 65th to East 71st Street, where the trees are lit every December.
+const PARK_AVENUE_MEDIAN: [number, number][] = [[-73.96762, 40.76592], [-73.96298, 40.77229]];
+
+/** Evenly spaced points down the Park Avenue median for the holiday lights. */
+export function parkAvenueLights(count = 56) {
+  const [[x1, y1], [x2, y2]] = PARK_AVENUE_MEDIAN;
+  return {
+    type: "FeatureCollection" as const,
+    features: Array.from({ length: count + 1 }, (_, i) => ({
+      type: "Feature" as const,
+      properties: {},
+      geometry: { type: "Point" as const, coordinates: [x1 + ((x2 - x1) * i) / count, y1 + ((y2 - y1) * i) / count] },
+    })),
+  };
 }
 
 type BasemapColorProperty = "background-color" | "fill-color" | "fill-outline-color" | "line-color" | "text-color" | "text-halo-color";

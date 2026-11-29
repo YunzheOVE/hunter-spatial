@@ -18,13 +18,21 @@ import type { TourOverlayGeoJSON } from "@/lib/tour";
 import {
   BASEMAP_COLOR_PROPERTIES,
   basemapPaint,
+  HUNTER_LOCATION,
+  INDOOR_GOLDEN_OVERLAY,
+  newYorkMonth,
+  parkAvenueLights,
+  SEASON_TINT,
   sceneStyle,
   seasonForMonth,
-  timeOfDayForHour,
+  sunElevation,
+  timeOfDayForSun,
+  weatherForCode,
   type Season,
   type TimeOfDay,
   type Weather,
 } from "@/lib/mapScene";
+import { renderPostcard, savePostcard } from "@/lib/postcard";
 import { SceneControl } from "./SceneControl";
 import { WeatherLayer } from "./WeatherLayer";
 
@@ -636,15 +644,19 @@ export function MapView({
   const tooltipRef = useRef<HTMLDivElement>(null);
   const basemapLayersRef = useRef<BasemapLayer[]>([]);
   const basemapOriginalsRef = useRef(new Map<string, unknown>());
-  const [time, setTime] = useState<TimeOfDay>(() => timeOfDayForHour(new Date().getHours()));
-  const exteriorView = useRef({ outdoor: floor == null, time, picked: pickedBuilding });
+  // Live mode follows New York's sun, season and weather until the user picks a scene of their own.
+  const [live, setLive] = useState(true);
+  const [now, setNow] = useState(() => new Date());
+  const [temperature, setTemperature] = useState<number | null>(null);
+  const [time, setTime] = useState<TimeOfDay>(() => timeOfDayForSun(sunElevation(new Date())));
+  const exteriorView = useRef({ outdoor: floor == null, time, picked: pickedBuilding, holiday: false });
   const exterior = useRef<ReturnType<typeof installExploreBuildings> | null>(null);
   const [weather, setWeather] = useState<Weather>("clear");
-  const [season, setSeason] = useState<Season>(() => seasonForMonth(new Date().getMonth()));
+  const [season, setSeason] = useState<Season>(() => seasonForMonth(newYorkMonth(new Date())));
+  const [toast, setToast] = useState<string | null>(null);
   const outdoor = floor == null;
-  // Indoors follows the outdoor time only for night, so floor plans keep their daylight colors otherwise.
   const night = time === "night";
-  const sceneTime: TimeOfDay = outdoor ? time : night ? "night" : "day";
+  const sceneTime = time;
   const scene = useMemo(() => sceneStyle(sceneTime, outdoor ? weather : "clear"), [sceneTime, outdoor, weather]);
   const shownFloorRef = useRef(floor);
   const [ready, setReady] = useState(false);
@@ -701,6 +713,22 @@ export function MapView({
             "fill-color": "#cbc8c2",
             "fill-opacity": 0.9,
           },
+        });
+        // Lit trees down the Park Avenue median, shown on winter evenings; buildings draw over them.
+        map.addSource("park-avenue-lights", { type: "geojson", data: parkAvenueLights() });
+        map.addLayer({
+          id: "park-avenue-lights-glow",
+          type: "circle",
+          source: "park-avenue-lights",
+          layout: { visibility: "none" },
+          paint: { "circle-color": "#ffcf87", "circle-opacity": 0.45, "circle-blur": 1, "circle-pitch-alignment": "map", "circle-radius": ["interpolate", ["exponential", 2], ["zoom"], 15, 5, 18, 22] },
+        });
+        map.addLayer({
+          id: "park-avenue-lights",
+          type: "circle",
+          source: "park-avenue-lights",
+          layout: { visibility: "none" },
+          paint: { "circle-color": "#fff4d6", "circle-opacity": 0.95, "circle-blur": 0.6, "circle-pitch-alignment": "map", "circle-radius": ["interpolate", ["exponential", 2], ["zoom"], 15, 1.5, 18, 6] },
         });
         if (map.getSource("openmaptiles")) {
           map.addLayer({
@@ -1269,9 +1297,54 @@ export function MapView({
     view.outdoor = outdoor;
     view.time = sceneTime;
     view.picked = pickedBuilding;
+    view.holiday = season === "winter";
     exterior.current?.refresh();
     mapRef.current?.triggerRepaint();
-  }, [outdoor, sceneTime, pickedBuilding]);
+    if (!view.holiday || !outdoor || prefersReducedMotion()) return;
+    // Twinkle the holiday string lights at about 12 fps instead of redrawing every frame.
+    const timer = setInterval(() => mapRef.current?.triggerRepaint(), 80);
+    return () => clearInterval(timer);
+  }, [outdoor, sceneTime, pickedBuilding, season]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!live) return;
+    setTime(timeOfDayForSun(sunElevation(now)));
+    setSeason(seasonForMonth(newYorkMonth(now)));
+  }, [live, now]);
+
+  useEffect(() => {
+    if (!live) return;
+    const controller = new AbortController();
+    const load = () =>
+      fetch(`https://api.open-meteo.com/v1/forecast?latitude=${HUNTER_LOCATION.lat}&longitude=${HUNTER_LOCATION.lon}&current=weather_code,temperature_2m&temperature_unit=fahrenheit`, { signal: controller.signal })
+        .then((response) => (response.ok ? response.json() : null))
+        .then((data: { current?: { weather_code?: number; temperature_2m?: number } } | null) => {
+          if (typeof data?.current?.weather_code === "number") setWeather(weatherForCode(data.current.weather_code));
+          if (typeof data?.current?.temperature_2m === "number") setTemperature(Math.round(data.current.temperature_2m));
+        })
+        // Offline or blocked: keep the current weather.
+        .catch(() => {});
+    load();
+    const timer = setInterval(load, 15 * 60_000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, [live]);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!ready || !map) return;
+    const show = outdoor && season === "winter" && time !== "day";
+    for (const id of ["park-avenue-lights-glow", "park-avenue-lights"]) {
+      if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", show ? "visible" : "none");
+    }
+  }, [ready, outdoor, season, time]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1490,24 +1563,44 @@ export function MapView({
     return () => { map.stop(); };
   }, [ready, tourMode, tourOverview, tourCameraMode, selectedRoom, floor, activeRoute]);
 
+  async function savePostcardNow() {
+    const root = rootRef.current?.parentElement;
+    const layers = [...(root?.querySelectorAll<HTMLCanvasElement>("canvas.maplibregl-canvas, canvas[data-scene-particles]") ?? [])];
+    try {
+      const date = new Date();
+      const blob = await renderPostcard(layers, { season, time, date });
+      if (await savePostcard(blob, `hunter-${season}-${time}-${date.toISOString().slice(0, 10)}.png`)) setToast("Postcard saved");
+    } catch {
+      setToast("Couldn't save the postcard. Try again.");
+    }
+    setTimeout(() => setToast(null), 2200);
+  }
+
   return (
     <div className="relative h-full min-h-0 w-full">
       <div ref={rootRef} className="h-full min-h-0 w-full" />
-      {outdoor && scene.overlay.length ? <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ background: scene.overlay.join(", ") }} /> : null}
-      {outdoor ? <WeatherLayer weather={weather} night={time === "night"} /> : null}
+      {/* Season tint, then the time of day (indoors only golden hour gets a soft warm wash). */}
+      {outdoor && ready ? <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ background: SEASON_TINT[season] }} /> : null}
+      <div aria-hidden="true" className="pointer-events-none absolute inset-0 transition-opacity duration-700" style={{ background: outdoor ? scene.overlay.join(", ") || "none" : INDOOR_GOLDEN_OVERLAY, opacity: outdoor || time === "golden" ? 1 : 0 }} />
+      {outdoor && ready ? <WeatherLayer weather={weather} season={season} time={time} /> : null}
       {ready ? (
         <SceneControl
           time={time}
           weather={weather}
           season={season}
-          onTime={setTime}
-          onWeather={setWeather}
-          onSeason={setSeason}
-          dayNightOnly={!outdoor}
+          live={live}
+          liveLabel={`${now.toLocaleTimeString("en-US", { timeZone: "America/New_York", hour: "numeric", minute: "2-digit" })} · ${weather[0].toUpperCase()}${weather.slice(1)}${temperature == null ? "" : ` ${temperature}°F`}`}
+          onTime={(next) => { setLive(false); setTime(next); }}
+          onWeather={(next) => { setLive(false); setWeather(next); }}
+          onSeason={(next) => { setLive(false); setSeason(next); }}
+          onLive={() => { setNow(new Date()); setLive(true); }}
+          onPostcard={savePostcardNow}
+          indoor={!outdoor}
           // Step-by-step guidance hides the sheet and shows the trip summary at the bottom instead.
           className={`absolute left-3 z-20 transition-[bottom] md:left-1/2 md:-translate-x-1/2 ${tourMode ? "hidden md:flex md:bottom-4" : activeLegIndex != null ? "bottom-[220px] md:bottom-28" : "bottom-[calc(min(var(--sheet-h,46dvh),70dvh)+12px)] md:bottom-4"}`}
         />
       ) : null}
+      {toast ? <p role="status" className="smoked-glass pointer-events-none absolute top-20 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 text-sm font-semibold text-[#3c4043]">{toast}</p> : null}
       <div
         ref={tooltipRef}
         hidden

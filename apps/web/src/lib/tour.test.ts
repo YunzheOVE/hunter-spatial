@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { findRoute, type RoutingGraphData } from "./pathfinding";
-import { MAIN_TOUR_STOPS, TOUR_STOPS, tourGraph, tourOverlayGeoJSON, tourStopMeta, tourStopNumber } from "./tour";
+import { MAIN_TOUR_STOPS, TOUR_STOPS, tourGraph, tourOverlayGeoJSON, tourStopMeta, tourStopNumber, withStamp } from "./tour";
 
 const floorRooms = new Set(
   (JSON.parse(fs.readFileSync(path.resolve(__dirname, "../../public/data/hunter-floors.geojson"), "utf-8")) as { features: { properties: { kind: string; roomId?: string } }[] })
@@ -50,5 +50,18 @@ describe("first-week tour", () => {
     expect(overlay.pins.features[0].properties.status).toBe("done");
     expect(overlay.pins.features[4].properties.status).toBe("upcoming");
     expect(overlay.loop.features[0].geometry.coordinates).toHaveLength(MAIN_TOUR_STOPS.length);
+  });
+});
+
+describe("tour stamps", () => {
+  const date = new Date("2026-11-29T15:00:00Z");
+  it("stamps main stops once and finishes when all are stamped", () => {
+    const first = withStamp({ stops: [], finishedAt: null }, MAIN_TOUR_STOPS[0].roomId, date);
+    expect(first.stops).toEqual([MAIN_TOUR_STOPS[0].roomId]);
+    expect(withStamp(first, MAIN_TOUR_STOPS[0].roomId, date)).toBe(first);
+    const detour = TOUR_STOPS.find((stop) => stop.optional)!;
+    expect(withStamp(first, detour.roomId, date)).toBe(first);
+    const all = MAIN_TOUR_STOPS.reduce((stamps, stop) => withStamp(stamps, stop.roomId, date), first);
+    expect(all.finishedAt).toBe(date.toISOString());
   });
 });

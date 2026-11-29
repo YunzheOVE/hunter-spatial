@@ -1,12 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { basemapPaint, hunterWindows, parkColors, sceneStyle, seasonForMonth, timeOfDayForHour } from "./mapScene";
+import { basemapPaint, hunterWindows, newYorkMonth, parkColors, sceneStyle, seasonForMonth, sunElevation, timeOfDayForSun, weatherForCode } from "./mapScene";
 
 describe("map scene", () => {
-  it("picks a time of day from the clock", () => {
-    expect(timeOfDayForHour(5)).toBe("night");
-    expect(timeOfDayForHour(6)).toBe("day");
-    expect(timeOfDayForHour(16)).toBe("golden");
-    expect(timeOfDayForHour(19)).toBe("night");
+  it("follows the sun over Hunter", () => {
+    // Sunset in New York on 2026-11-29 is 4:29 PM EST; on the June solstice it is 8:31 PM EDT.
+    expect(sunElevation(new Date("2026-11-29T21:29:00Z"))).toBeCloseTo(-0.8, 0);
+    expect(sunElevation(new Date("2026-06-22T00:31:00Z"))).toBeCloseTo(-0.8, 0);
+    // Highest sun of the year: 90 - 40.77 + 23.44.
+    expect(sunElevation(new Date("2026-06-21T16:55:00Z"))).toBeCloseTo(72.7, 0);
+    expect(timeOfDayForSun(sunElevation(new Date("2026-11-29T17:00:00Z")))).toBe("day");
+    expect(timeOfDayForSun(sunElevation(new Date("2026-11-29T21:15:00Z")))).toBe("golden");
+    expect(timeOfDayForSun(sunElevation(new Date("2026-11-29T23:00:00Z")))).toBe("night");
+  });
+
+  it("reads the month in New York time", () => {
+    // 11 PM on Nov 30 in New York is already December in UTC.
+    expect(newYorkMonth(new Date("2026-12-01T04:00:00Z"))).toBe(10);
+  });
+
+  it("maps live weather codes to the scene", () => {
+    expect(weatherForCode(0)).toBe("clear");
+    expect(weatherForCode(3)).toBe("clear");
+    expect(weatherForCode(45)).toBe("clear");
+    expect(weatherForCode(61)).toBe("rain");
+    expect(weatherForCode(81)).toBe("rain");
+    expect(weatherForCode(95)).toBe("rain");
+    expect(weatherForCode(73)).toBe("snow");
+    expect(weatherForCode(86)).toBe("snow");
   });
 
   it("layers weather over the time of day", () => {

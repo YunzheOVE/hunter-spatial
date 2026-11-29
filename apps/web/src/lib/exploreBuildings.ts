@@ -8,8 +8,18 @@ const BUILDINGS = ["W", "E", "N", "TH", "BTB"];
 // Include the five footprints and room for tall façades above the ground view at high pitch.
 const CAMPUS_DETAIL_BOUNDS = new LngLatBounds([-73.9671, 40.7657], [-73.9615, 40.7701]);
 const VERTEX_BYTES = 14;
+// Roof and setback heights (m) that carry holiday string lights, per section in BUILDINGS order, then the skybridges.
+// shortcut: measured from hunter-exteriors.bin.gz; re-measure if the exterior models change.
+const ROOFLINES = [
+  [70.2, -100, -100, -100],
+  [71.5, 28, -100, -100],
+  [71.1, 66.4, 52.4, 29.1],
+  [31.3, -100, -100, -100],
+  [25.5, -100, -100, -100],
+  [28, -100, -100, -100],
+];
 
-type View = { outdoor: boolean; time: TimeOfDay; picked: string | null };
+type View = { outdoor: boolean; time: TimeOfDay; picked: string | null; holiday: boolean };
 type Section = { vertices: Uint8Array; indices: Uint8Array; indexCount: number; wideIndices: boolean; height: number };
 type Exterior = { origin: MercatorCoordinate; sections: Section[] };
 
@@ -64,7 +74,29 @@ in vec3 color;
 flat in float glass;
 uniform float sceneTime;
 uniform float selected;
+uniform float holiday;
+uniform vec4 roofs;
+uniform float clock;
 out vec4 pixel;
+// String lights under each roofline: a bulb every 1.3 m on a garland that sags between hooks 6.5 m apart.
+vec3 bulbs(vec3 n, out float glow) {
+  glow = 0.0;
+  if (holiday < 0.5 || abs(n.z) > 0.2) return vec3(0);
+  float roof = -100.0;
+  for (int i = 0; i < 4; i++) if (local.z < roofs[i] + 0.1 && local.z > roofs[i] - 2.0) roof = roofs[i];
+  if (roof < 0.0) return vec3(0);
+  float u = dot(local.xy, vec2(-n.y, n.x));
+  float cell = floor(u / 1.3);
+  float center = (cell + 0.5) * 1.3;
+  float sag = roof - 0.35 - 0.6 * sin(fract(center / 6.5) * 3.14159);
+  float d = length(vec2(u - center, local.z - sag));
+  float radius = max(0.16, fwidth(u) * 1.1);
+  float seed = fract(sin(cell * 12.9898 + roof) * 43758.5453);
+  float twinkle = 0.6 + 0.4 * sin(clock * 2.2 + seed * 6.2832);
+  glow = (1.0 - smoothstep(radius * 0.6, radius * 2.2, d)) * twinkle;
+  int pick = int(seed * 5.0);
+  return pick == 0 ? vec3(1.0, 0.24, 0.2) : pick == 1 ? vec3(0.2, 0.9, 0.45) : pick == 2 ? vec3(1.0, 0.8, 0.25) : pick == 3 ? vec3(0.35, 0.65, 1.0) : vec3(1.0, 0.93, 0.75);
+}
 void main() {
   vec3 n = normalize(surfaceNormal);
   float sun = max(0.0, dot(n, normalize(vec3(-0.5, -0.75, 0.95))));
@@ -91,6 +123,9 @@ void main() {
   } else if (sceneTime > 0.5) {
     shaded *= vec3(1.04, 0.98, 0.91);
   }
+  float glow;
+  vec3 bulb = bulbs(n, glow);
+  shaded = mix(shaded, bulb * (sceneTime > 1.5 ? 1.25 : 1.0), glow);
   pixel = vec4(mix(shaded, vec3(0.62, 0.43, 0.84), selected * 0.30), 1);
 }`;
 
@@ -115,7 +150,7 @@ function campusLayer(exterior: Exterior, view: () => View, visible: () => boolea
   const draws: { vao: WebGLVertexArrayObject; count: number; indexType: number }[] = [];
   const buffers: WebGLBuffer[] = [];
   let program: WebGLProgram | null = null;
-  let uniforms: Record<"camera" | "sceneTime" | "selected", WebGLUniformLocation | null>;
+  let uniforms: Record<"camera" | "sceneTime" | "selected" | "holiday" | "roofs" | "clock", WebGLUniformLocation | null>;
 
   return {
     id: DETAIL_LAYER,
@@ -133,6 +168,9 @@ function campusLayer(exterior: Exterior, view: () => View, visible: () => boolea
           camera: gl.getUniformLocation(program, "camera"),
           sceneTime: gl.getUniformLocation(program, "sceneTime"),
           selected: gl.getUniformLocation(program, "selected"),
+          holiday: gl.getUniformLocation(program, "holiday"),
+          roofs: gl.getUniformLocation(program, "roofs"),
+          clock: gl.getUniformLocation(program, "clock"),
         };
         for (const { vertices, indices, indexCount, wideIndices } of sections) {
           const vao = gl.createVertexArray();
@@ -163,7 +201,7 @@ function campusLayer(exterior: Exterior, view: () => View, visible: () => boolea
     },
     render(gl, { defaultProjectionData }) {
       if (!visible() || !program) return;
-      const { time, picked } = view();
+      const { time, picked, holiday } = view();
       const projection = defaultProjectionData.mainMatrix;
       // Compose the local transform before converting to float32 to keep the
       // centimetre geometry from jittering at high zoom.
@@ -176,9 +214,12 @@ function campusLayer(exterior: Exterior, view: () => View, visible: () => boolea
       gl.useProgram(program);
       gl.uniformMatrix4fv(uniforms.camera, false, matrix);
       gl.uniform1f(uniforms.sceneTime, time === "night" ? 2 : time === "golden" ? 1 : 0);
+      gl.uniform1f(uniforms.holiday, holiday ? 1 : 0);
+      gl.uniform1f(uniforms.clock, performance.now() / 1000);
       for (const [i, draw] of draws.entries()) {
         const selected = BUILDINGS[i] === picked;
         gl.uniform1f(uniforms.selected, selected ? 1 : 0);
+        gl.uniform4fv(uniforms.roofs, ROOFLINES[i]);
         gl.bindVertexArray(draw.vao);
         gl.drawElements(gl.TRIANGLES, draw.count, draw.indexType, 0);
       }

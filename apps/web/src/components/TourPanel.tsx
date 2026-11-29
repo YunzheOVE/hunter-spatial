@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { RouteResult, RoutingGraphData } from "@/lib/pathfinding";
 import { ROOM_MEDIA } from "@/lib/roomMedia";
 import type { ApprovedPanorama } from "@/lib/panorama";
-import { MAIN_TOUR_STOPS, TOUR_STOPS, tourGraph, tourStopMeta, tourStopNumber } from "@/lib/tour";
+import { MAIN_TOUR_STOPS, readStamps, saveStamps, TOUR_STOPS, tourGraph, tourStopMeta, tourStopNumber, withStamp, type TourStamps } from "@/lib/tour";
 import { Glyph } from "./WayfindingIcon";
 
 const iconButton = "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#4b4f58] transition hover:bg-black/8";
@@ -16,6 +16,42 @@ function levelLabel(level: number) {
 
 function shortLevelLabel(level: number) {
   return level === 0 ? "C" : `L${level}`;
+}
+
+const STAMP_TILT = [-8, 5, -3, 9, -6, 4, -10];
+
+/** The stamp card: one ring per main stop, inked once the student has reached it. */
+function StampCard({ stamps, fresh }: { stamps: TourStamps; fresh: string | null }) {
+  const count = MAIN_TOUR_STOPS.filter((stop) => stamps.stops.includes(stop.roomId)).length;
+  return (
+    <div className="space-y-2 rounded-xl border border-white/60 bg-white/55 px-3 py-2.5">
+      <p className="flex items-center justify-between text-xs font-semibold text-[#3c4043]">
+        <span>Tour stamps</span>
+        <span className="tabular-nums text-[#5f6368]">{count} of {MAIN_TOUR_STOPS.length}</span>
+      </p>
+      <ol className="flex justify-between gap-1">
+        {MAIN_TOUR_STOPS.map((stop, i) => {
+          const done = stamps.stops.includes(stop.roomId);
+          return (
+            <li
+              key={stop.roomId}
+              title={`${stop.title}${done ? " · stamped" : ""}`}
+              style={{ rotate: done ? `${STAMP_TILT[i]}deg` : undefined }}
+              className={`flex h-8 w-8 items-center justify-center rounded-full text-[11px] font-bold ${done ? "border-2 border-[#5b238a] bg-[#5b238a]/10 text-[#5b238a] shadow-[inset_0_0_0_2px_#fff,inset_0_0_0_3px_#5b238a]" : "border-2 border-dashed border-black/15 text-[#5f6368]"} ${fresh === stop.roomId ? "animate-[stamp_.45s_cubic-bezier(.2,.9,.3,1.3)] motion-reduce:animate-none" : ""}`}
+            >
+              <span className="sr-only">{stop.title}{done ? ", stamped" : ", not yet"}: </span>{i + 1}
+            </li>
+          );
+        })}
+      </ol>
+      {stamps.finishedAt ? (
+        <p className="flex items-center gap-2 rounded-lg bg-[#5b238a]/10 px-2.5 py-1.5 text-xs text-[#4a1c72]">
+          <Glyph size={18}><circle cx="12" cy="9" r="6" /><path d="m8.5 14-1.5 8 5-3 5 3-1.5-8" /></Glyph>
+          <span><b>Hunter explorer</b> · finished {new Date(stamps.finishedAt).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span>
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 export function TourPanel({
@@ -56,6 +92,8 @@ export function TourPanel({
   const [allStopsOpen, setAllStopsOpen] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [approvedPano, setApprovedPano] = useState<ApprovedPanorama | null>(null);
+  const [stamps, setStamps] = useState(readStamps);
+  const [freshStamp, setFreshStamp] = useState<string | null>(null);
 
   const stop = TOUR_STOPS[tourIndex];
   const graph = routingGraph ? tourGraph(routingGraph) : null;
@@ -68,6 +106,18 @@ export function TourPanel({
   const routeLevels = activeRoute ? [...new Set(activeRoute.legs.map((leg) => leg.level))] : [];
   const hasHostedPano = Boolean(ROOM_MEDIA[stop.roomId]?.panorama);
   const hasPano = hasHostedPano || Boolean(approvedPano);
+
+  // Opening a stop's card counts as reaching it.
+  useEffect(() => {
+    if (overview) return;
+    const current = readStamps();
+    const next = withStamp(current, stop.roomId, new Date());
+    if (next !== current) {
+      saveStamps(next);
+      setFreshStamp(stop.roomId);
+    }
+    setStamps(next);
+  }, [stop.roomId, overview]);
 
   useEffect(() => {
     if (overview) return;
@@ -104,6 +154,7 @@ export function TourPanel({
               Step-free
             </button>
           </div>
+          <StampCard stamps={stamps} fresh={null} />
           <ol className="space-y-1">
             {TOUR_STOPS.map((item, idx) => {
               const room = graph?.rooms[item.roomId];
@@ -205,7 +256,7 @@ export function TourPanel({
             {MAIN_TOUR_STOPS.map((mainStop, mainIdx) => {
               const realIdx = TOUR_STOPS.indexOf(mainStop);
               const isCurrent = realIdx === tourIndex || (stop.optional && parentIndex === realIdx);
-              const isDone = realIdx < tourIndex && !isCurrent;
+              const isDone = stamps.stops.includes(mainStop.roomId) && !isCurrent;
               return (
                 <button
                   key={mainStop.roomId}
@@ -329,6 +380,8 @@ export function TourPanel({
                 ) : null}
 
                 <p className="mt-2.5 text-[13.5px] leading-5 text-[#2f3337]">{stop.body}</p>
+
+                {!stop.optional ? <div className="mt-2.5"><StampCard stamps={stamps} fresh={freshStamp} /></div> : null}
 
                 {detour ? (
                   <button
