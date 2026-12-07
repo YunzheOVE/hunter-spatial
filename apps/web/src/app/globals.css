@@ -15,7 +15,52 @@ body,
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: Arial, "Segoe UI", sans-serif;
+  font-family: var(--font-inter), system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* Shared white smoked glass surface for all floating cards, bars, and controls. */
+.smoked-glass {
+  border: 1px solid rgb(255 255 255 / 0.85);
+  background: rgb(255 255 255 / 0.86);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: 0 8px 28px rgb(24 20 36 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.9);
+}
+
+/* Map controls match the floating cards; phones pinch-zoom and keep the bottom sheet clear. */
+.maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
+  margin: 0 16px 36px 0;
+  border: 1px solid rgb(255 255 255 / 0.85);
+  border-radius: 12px;
+  background: rgb(255 255 255 / 0.86);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: 0 8px 24px rgb(24 20 36 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.9);
+  overflow: hidden;
+}
+
+.maplibregl-ctrl-group button {
+  width: 44px;
+  height: 44px;
+}
+
+@media (max-width: 767px) {
+  .maplibregl-ctrl-bottom-right .maplibregl-ctrl-group {
+    display: none;
+  }
+
+  /* Attribution must stay visible, so lift it above the sheet into the top-left. */
+  .maplibregl-ctrl-bottom-right {
+    top: 60px;
+    bottom: auto;
+    right: auto;
+    left: 0;
+    max-width: calc(100% - 80px);
+  }
+
+  .maplibregl-ctrl-attrib {
+    font-size: 10px;
+  }
 }
 
 .maplibregl-map,
@@ -44,6 +89,13 @@ button:focus-visible, a:focus-visible, select:focus-visible {
   outline-offset: 3px;
 }
 
+/* Map zoom buttons match the app's frosted-glass controls. */
+.maplibregl-ctrl-group:not(:empty) {
+  background: rgb(255 255 255 / 0.86);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+}
+
 .photo-dialog::backdrop {
   background: rgb(25 20 32 / 65%);
 }
@@ -55,9 +107,11 @@ button:focus-visible, a:focus-visible, select:focus-visible {
   max-width: 94vw;
   max-height: 90dvh;
   padding: 0;
-  border: 0;
-  border-radius: 16px;
-  background: white;
+  border: 1px solid rgb(255 255 255 / 0.85);
+  border-radius: 18px;
+  background: rgb(255 255 255 / 0.92);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
   color: var(--ink);
   overflow: hidden;
 }
@@ -71,4 +125,29 @@ button:focus-visible, a:focus-visible, select:focus-visible {
     animation: none !important;
     transition: none !important;
   }
+}
+
+/* Transit stop popup, frosted like the other map cards. */
+.transit-popup .maplibregl-popup-content {
+  border: 1px solid rgb(255 255 255 / 0.85);
+  border-radius: 14px;
+  background: rgb(255 255 255 / 0.86);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  padding: 10px 28px 10px 12px;
+  font: 500 13px/1.4 var(--font-inter), system-ui, sans-serif;
+  color: #1f1f1f;
+  box-shadow: 0 8px 24px rgb(24 20 36 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.9);
+}
+.transit-popup .maplibregl-popup-close-button {
+  width: 28px;
+  height: 28px;
+  font-size: 18px;
+  color: #5f6368;
+}
+
+/* A tour stamp lands: drops in large and settles. */
+@keyframes stamp {
+  from { transform: scale(1.7); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
 }

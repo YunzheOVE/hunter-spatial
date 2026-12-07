@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { findRoute, resolveRoom, type RoutingGraphData } from "./pathfinding";
+import { edgeSeconds, findRoute, resolveRoom, type RoutingGraphData } from "./pathfinding";
 
 const graphPath = path.resolve(__dirname, "../../public/data/routing-graph.json");
 const rawJson = fs.readFileSync(graphPath, "utf-8");
@@ -254,5 +254,27 @@ describe("Client-side Pathfinding Engine", () => {
       expect(lastLeg.building).toBe("N");
       expect(lastLeg.level).toBe(10);
     });
+  });
+});
+
+describe("travel time model", () => {
+  it("charges stairs and elevators per floor instead of as flat walking distance", () => {
+    expect(edgeSeconds("walk", 12, 3, 3)).toBe(12);
+    expect(edgeSeconds("bridge", 12, 3, 3)).toBe(72);
+    expect(edgeSeconds("stairs", 0, 18, 7)).toBe(154);
+    expect(edgeSeconds("stairs", 0, 7, 18)).toBe(242);
+    expect(edgeSeconds("elevator", 0, 7, 18)).toBe(156);
+  });
+
+  it("makes stairs faster for short climbs and the elevator faster for long ones", () => {
+    expect(edgeSeconds("stairs", 0, 3, 6)).toBeLessThan(edgeSeconds("elevator", 0, 3, 6));
+    expect(edgeSeconds("elevator", 0, 3, 13)).toBeLessThan(edgeSeconds("stairs", 0, 3, 13));
+  });
+
+  it("estimates realistic time for a cross-building trip", () => {
+    const route = findRoute(testGraphData, "W1503", "N302");
+    expect(route).not.toBeNull();
+    if (!route) return;
+    expect(route.estimatedSeconds).toBeGreaterThan(6 * 60);
   });
 });

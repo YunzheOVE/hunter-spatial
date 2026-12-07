@@ -4,9 +4,9 @@ import { useState, type FormEvent } from "react";
 import { isCampusEmail } from "@/lib/accountPolicy.mjs";
 import type { SessionUser } from "@/lib/uploads";
 
-const inputClass = "mt-1 w-full rounded-xl border border-[#dedfe3] bg-white/90 px-3 py-2.5 text-sm text-[#2f3137]";
-const primaryClass = "rounded-xl bg-[#5b238a] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#4b1d72] disabled:opacity-50";
-const secondaryClass = "rounded-xl border border-[#5b238a]/30 bg-white/70 px-3 py-2 text-sm font-semibold text-[#5b238a] disabled:opacity-50";
+const inputClass = "mt-1.5 min-h-10 w-full rounded-[10px] border border-black/10 bg-white/85 px-3 py-2 text-sm text-[#1f1f1f]";
+const primaryClass = "min-h-10 rounded-full bg-[#5b238a] px-4 py-2 text-sm font-semibold text-white hover:bg-[#4b1d72] disabled:opacity-50";
+const secondaryClass = "min-h-10 rounded-full border border-black/10 bg-white/85 px-3.5 py-1.5 text-sm font-semibold text-[#5b238a] hover:bg-white disabled:opacity-50 aria-pressed:border-[#5b238a] aria-pressed:bg-[#5b238a]/12";
 
 export function UserLogin({ onSignIn }: { onSignIn: (user: SessionUser) => void }) {
   const [authMode, setAuthMode] = useState<"sign-in" | "sign-up">("sign-in");

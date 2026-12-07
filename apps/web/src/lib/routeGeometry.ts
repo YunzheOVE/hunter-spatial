@@ -320,8 +320,12 @@ export function routeToGeoJSON(route: RouteResult | null | undefined): RouteGeoJ
   };
 
   // 3. Build transition markers (elevators, stairs, skybridges)
+  // A transition that sits on the start or end pin (e.g. a tour stop on the skybridge) would draw its label on top of the pin's.
+  const nearPin = ([lng, lat]: [number, number], [pinLng, pinLat]: [number, number]) =>
+    Math.hypot((lng - pinLng) * 111320 * Math.cos((lat * Math.PI) / 180), (lat - pinLat) * 111320) < 3;
   for (let i = 0; i < route.transitions.length; i++) {
     const tr = route.transitions[i];
+    if (nearPin(tr.location, startCoord) || nearPin(tr.location, destCoord)) continue;
     const trBase = Math.max(0, (tr.fromLevel - 1) * STOREY_HEIGHT);
     let label = "Transit";
     if (tr.type === "bridge") {
@@ -353,4 +357,63 @@ export function routeToGeoJSON(route: RouteResult | null | undefined): RouteGeoJ
     ribbons: { type: "FeatureCollection", features: ribbonFeatures },
     markers: { type: "FeatureCollection", features: markerFeatures },
   };
+}
+
+/**
+ * Arrow triangles every `spacingMeters` along each leg, lying just above the ribbon.
+ * Returns a function of `phase` (meters) so the caller can slide the arrows along the route.
+ */
+export function routeArrows(route: RouteResult | null | undefined, spacingMeters: number = 5) {
+  const meterToDeg = 1 / 111320;
+  const legs = (route?.legs ?? [])
+    .filter((leg) => leg.coordinates.length >= 2)
+    .map((leg, index) => {
+      const coords = smoothRoutePolyline(leg.coordinates, 1.2, 4);
+      const segments = coords.slice(1).map((end, i) => {
+        const start = coords[i];
+        const cosLat = Math.max(0.01, Math.cos((((start[1] + end[1]) / 2) * Math.PI) / 180));
+        const dx = (end[0] - start[0]) * 111320 * cosLat;
+        const dy = (end[1] - start[1]) * 111320;
+        return { start, end, cosLat, length: Math.hypot(dx, dy), ux: dx, uy: dy };
+      }).filter((segment) => segment.length > 1e-6);
+      const floorBase = Math.max(0, (leg.level - 1) * STOREY_HEIGHT);
+      return { leg, index, segments, base: floorBase + 0.38 };
+    });
+
+  return (phase: number): RouteGeoJSON["ribbons"] => ({
+    type: "FeatureCollection",
+    features: legs.map(({ leg, index, segments, base }) => {
+      const triangles: number[][][][] = [];
+      let travelled = 0;
+      let next = ((phase % spacingMeters) + spacingMeters) % spacingMeters;
+      for (const { start, end, cosLat, length, ux, uy } of segments) {
+        for (; next < travelled + length; next += spacingMeters) {
+          const t = (next - travelled) / length;
+          const x = start[0] + (end[0] - start[0]) * t;
+          const y = start[1] + (end[1] - start[1]) * t;
+          const [dx, dy] = [ux / length, uy / length];
+          const point = (along: number, side: number) => [
+            x + ((dx * along - dy * side) * meterToDeg) / cosLat,
+            y + (dy * along + dx * side) * meterToDeg,
+          ];
+          const tip = point(0.55, 0);
+          triangles.push([[tip, point(-0.35, 0.38), point(-0.35, -0.38), tip]]);
+        }
+        travelled += length;
+      }
+      return {
+        type: "Feature" as const,
+        geometry: { type: "MultiPolygon" as const, coordinates: triangles },
+        properties: {
+          id: `arrows-${index}`,
+          building: leg.building,
+          level: leg.level,
+          toLevel: leg.toLevel ?? leg.level,
+          base,
+          height: base + 0.05,
+          distanceMeters: leg.distanceMeters,
+        },
+      };
+    }),
+  });
 }
