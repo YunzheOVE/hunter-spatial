@@ -121,18 +121,21 @@ Earlier approvals remain stored. Pending and rejected submissions cannot displac
 - Validate the selected ID on the backend.
 - Accept readable, non-animated JPEG, PNG, and WebP images up to 20 MB and 64 megapixels; preserve their format and generate unique filenames.
 - Support full or partial viewing settings and preview before submission.
+- Display concise upload guidelines beside the file picker. Check format/size, browser decoding, the 64-megapixel limit, selected location, and coverage before submission. Require an exact 2:1 image for full-sphere coverage (360° × 180°), including when selected through custom settings; allow other proportions for partial panoramas. Repeat technical validation on the backend. Leave image quality, actual coverage, location accuracy, and privacy to reviewers.
 - Save pending records using the authenticated uploader. Clean up the image if database insertion fails.
 - Add **My submissions** and restrict unpublished images to their uploader and reviewers.
 
 **Checkpoint:** Users can submit persistent pending images associated with existing locations.
 
-## Phase 4 — Reviewer approval (planned)
+## Phase 4 — Reviewer approval (implemented)
 
 - Add a reviewer-only queue with location details and modal previews.
 - Allow one approval or rejection per submission.
 - Derive reviewer identity from the session and record decision time on the server.
 - Update only pending submissions, recording `approved` or `rejected`, reviewer ID, and UTC review time. Require exactly one updated row so a decision cannot be repeated. No rejection explanation is collected in this MVP.
 - Retain submission history and files.
+- Show **Review submissions** inside the Upload tab only for reviewers, keeping uploads and My submissions available. List oldest pending submissions first with uploader, location/building/floor, date, and coverage; include preview, Approve, Reject, and manual Refresh controls.
+- Protect `GET /api/reviews` and `POST /api/reviews/[id]` using the session's database role. Decision bodies contain `{ decision: "approved" | "rejected" }`; missing records return 404 and previously reviewed records return 409, refreshing the queue.
 
 **Checkpoint:** Approval publishes an image; rejection preserves the previous displayed image. Unauthorized or repeated decisions fail.
 
