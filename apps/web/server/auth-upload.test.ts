@@ -11,6 +11,8 @@ import { MAX_PANORAMA_BYTES } from "../src/lib/uploads";
 import { checkSameOrigin, readLimitedBody } from "./http";
 import { isCampusEmail, REVIEWER_EMAIL } from "../src/lib/accountPolicy.mjs";
 import { ensureReviewer, REVIEWER_DEMO_PASSWORD } from "./reviewer-seed.mjs";
+import { handleReviews } from "./reviews";
+import { uploadQuota } from "./upload-quota";
 
 let directory: string;
 let database: ReturnType<typeof store.openPanoramaDatabase>;
@@ -52,6 +54,129 @@ function form(overrides: Record<string, string | File> = {}) {
   for (const [key, value] of Object.entries(overrides)) data.set(key, value);
   return data;
 }
+
+describe("daily upload quota", () => {
+  it("limits both roles, counts reviewed submissions, and returns allowance through the API", async () => {
+    for (const role of ["uploader", "reviewer"]) {
+      const { cookie, user } = await signUp(`quota-${role}@login.cuny.edu`);
+      database.prepare("UPDATE users SET role = ? WHERE id = ?").run(role, user.id);
+      const first = await saveSubmission(database, form(), user.id, directory);
+      database.prepare("UPDATE panoramas SET status = 'rejected' WHERE id = ?").run(first.id);
+      const second = await saveSubmission(database, form(), user.id, directory);
+      database.prepare("UPDATE panoramas SET status = 'approved' WHERE id = ?").run(second.id);
+      const list = await handleSubmissions(new Request(`${baseUrl}/api/submissions`, { headers: { Cookie: cookie } }));
+      expect((await list.json()).quota).toMatchObject({ limit: 2, remaining: 0 });
+      const blocked = await handleSubmissions(new Request(`${baseUrl}/api/submissions`, { method: "POST", headers: { Cookie: cookie }, body: form() }));
+      expect(blocked.status).toBe(429);
+      expect(blocked.headers.get("retry-after")).toBeTruthy();
+      expect((await blocked.json()).quota.remaining).toBe(0);
+    }
+  });
+
+  it("accepts only two concurrent uploads across connections and removes excess files", async () => {
+    const { user } = await signUp();
+    const connections = [openDatabase(databasePath), openDatabase(databasePath), openDatabase(databasePath)];
+    try {
+      const results = await Promise.allSettled(connections.map((connection) => saveSubmission(connection, form(), user.id, directory)));
+      expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(2);
+      expect(results.find((result) => result.status === "rejected")).toMatchObject({ reason: { status: 429 } });
+      expect(readdirSync(path.join(directory, "uploads"))).toHaveLength(2);
+      expect(uploadQuota(database, user.id).remaining).toBe(0);
+    } finally { connections.forEach((connection) => connection.close()); }
+  });
+
+  it("does not consume allowance for invalid images or failed database inserts", async () => {
+    const { user, cookie } = await signUp();
+    await expect(saveSubmission(database, form({ image: new File(["broken"], "bad.png") }), user.id, directory)).rejects.toMatchObject({ status: 400 });
+    database.exec("CREATE TRIGGER fail_quota_insert BEFORE INSERT ON panoramas BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    await expect(saveSubmission(database, form(), user.id, directory)).rejects.toThrow("test failure");
+    expect(uploadQuota(database, user.id).remaining).toBe(2);
+    expect(database.isTransaction).toBe(false);
+    expect(readdirSync(path.join(directory, "uploads"))).toEqual([]);
+    database.exec("DROP TRIGGER fail_quota_insert");
+    const response = await handleSubmissions(new Request(`${baseUrl}/api/submissions`, { method: "POST", headers: { Cookie: cookie }, body: form() }));
+    expect(response.status).toBe(201);
+    expect((await response.json()).quota.remaining).toBe(1);
+  });
+
+  it.each([
+    ["2026-01-15T04:59:59Z", "2026-01-15T05:00:00.000Z"],
+    ["2026-01-15T05:00:00Z", "2026-01-16T05:00:00.000Z"],
+    ["2026-03-08T06:00:00Z", "2026-03-09T04:00:00.000Z"],
+    ["2026-11-01T06:00:00Z", "2026-11-02T05:00:00.000Z"],
+  ])("uses New York midnight including daylight saving at %s", async (now, reset) => {
+    const { user } = await signUp();
+    expect(uploadQuota(database, user.id, new Date(now)).resetsAt).toBe(reset);
+  });
+
+  it("restores the allowance at midnight and excludes records at the next day's boundary", async () => {
+    const { user } = await signUp();
+    const first = await saveSubmission(database, form(), user.id, directory);
+    const second = await saveSubmission(database, form(), user.id, directory);
+    database.prepare("UPDATE panoramas SET uploaded_at = ? WHERE id = ?").run("2026-01-15 04:59:59", first.id);
+    database.prepare("UPDATE panoramas SET uploaded_at = ? WHERE id = ?").run("2026-01-15 04:59:59", second.id);
+    expect(uploadQuota(database, user.id, new Date("2026-01-15T04:59:59Z")).remaining).toBe(0);
+    expect(uploadQuota(database, user.id, new Date("2026-01-15T05:00:00Z")).remaining).toBe(2);
+  });
+});
+
+describe("review decisions", () => {
+  async function setup() {
+    const uploader = await signUp();
+    const reviewerId = ensureReviewer(database);
+    const response = await handleAuth(authRequest("sign-in", { email: REVIEWER_EMAIL, password: REVIEWER_DEMO_PASSWORD }), "sign-in");
+    const cookie = response.headers.get("set-cookie")!.split(";")[0];
+    const submission = await saveSubmission(database, form(), uploader.user.id, directory);
+    return { uploader, reviewerId, cookie, submission };
+  }
+  function request(cookie: string, decision?: unknown, origin?: string) {
+    return new Request(`${baseUrl}/api/reviews`, { method: decision === undefined ? "GET" : "POST", headers: { Cookie: cookie, ...(origin ? { Origin: origin } : {}) }, ...(decision === undefined ? {} : { body: JSON.stringify({ decision }) }) });
+  }
+  it("restricts listing and decisions to reviewers and lists oldest pending first", async () => {
+    const { uploader, cookie, submission } = await setup();
+    expect((await handleReviews(request(""))).status).toBe(401);
+    expect((await handleReviews(request("", "approved"), String(submission.id))).status).toBe(401);
+    expect((await handleReviews(request(uploader.cookie))).status).toBe(403);
+    expect((await handleReviews(request(uploader.cookie, "approved"), String(submission.id))).status).toBe(403);
+    const second = await saveSubmission(database, form(), uploader.user.id, directory);
+    const queue = await (await handleReviews(request(cookie))).json();
+    expect(queue.submissions.map((s: { id: number }) => s.id)).toEqual([submission.id, second.id]);
+    expect(queue.submissions[0].uploaderName).toBe("Student");
+    expect(queue.submissions[0]).not.toHaveProperty("file_path");
+  });
+  it("records a single decision, publishes approvals, and preserves the approved image after rejection", async () => {
+    const { uploader, reviewerId, cookie, submission } = await setup();
+    expect((await handleReviews(request(cookie, "approved"), String(submission.id))).status).toBe(200);
+    const row = database.prepare("SELECT * FROM panoramas WHERE id = ?").get(submission.id)!;
+    expect(row.reviewed_by).toBe(reviewerId);
+    expect(row.reviewed_at).toBeTruthy();
+    expect(store.findApprovedPanorama(database, "N304")?.id).toBe(submission.id);
+    expect((await handleReviews(request(cookie, "rejected"), String(submission.id))).status).toBe(409);
+    const second = await saveSubmission(database, form(), uploader.user.id, directory);
+    expect((await handleReviews(request(cookie, "rejected"), String(second.id))).status).toBe(200);
+    expect(store.findApprovedPanorama(database, "N304")?.id).toBe(submission.id);
+    expect((await (await handleReviews(request(cookie))).json()).submissions).toEqual([]);
+  });
+  it("rejects invalid decisions, IDs, missing records, and cross-origin decisions", async () => {
+    const { cookie, submission } = await setup();
+    expect((await handleReviews(request(cookie, "other"), String(submission.id))).status).toBe(400);
+    expect((await handleReviews(request(cookie, "approved"), "bad")).status).toBe(400);
+    expect((await handleReviews(request(cookie, "approved"), "999999")).status).toBe(404);
+    expect((await handleReviews(request(cookie, "approved", "https://elsewhere.example"), String(submission.id))).status).toBe(403);
+    expect((await handleReviews(new Request(`${baseUrl}/api/reviews`, { method: "POST", headers: { Cookie: cookie }, body: "broken" }), String(submission.id))).status).toBe(400);
+  });
+  it("accepts only one competing decision and makes the next approval the current panorama", async () => {
+    const { uploader, cookie, submission } = await setup();
+    const responses = await Promise.all([
+      handleReviews(request(cookie, "approved"), String(submission.id)),
+      handleReviews(request(cookie, "rejected"), String(submission.id)),
+    ]);
+    expect(responses.map((response) => response.status).sort()).toEqual([200, 409]);
+    const next = await saveSubmission(database, form(), uploader.user.id, directory);
+    expect((await handleReviews(request(cookie, "approved"), String(next.id))).status).toBe(200);
+    expect(store.findApprovedPanorama(database, "N304")?.id).toBe(next.id);
+  });
+});
 
 describe("simple account and session flow", () => {
   it("hashes passwords one way with a unique salt and verifies without JWT", async () => {
@@ -231,6 +356,16 @@ describe("user panorama submissions", () => {
     database.exec("CREATE TRIGGER fail_insert BEFORE INSERT ON panoramas BEGIN SELECT RAISE(ABORT, 'test failure'); END");
     await expect(saveSubmission(database, form(), user.id, directory)).rejects.toThrow("test failure");
     expect(readdirSync(path.join(directory, "uploads"))).toEqual([]);
+  });
+
+  it("enforces full-sphere proportions on the backend while accepting partial images", async () => {
+    const { user } = await signUp();
+    const square = await sharp({ create: { width: 64, height: 64, channels: 3, background: "purple" } }).png().toBuffer();
+    const image = new File([new Uint8Array(square)], "square.png", { type: "image/png" });
+    await expect(saveSubmission(database, form({ image, haov: "360", vaov: "180" }), user.id, directory)).rejects.toMatchObject({ status: 400, message: expect.stringContaining("2:1") });
+    expect(readdirSync(path.join(directory, "uploads"))).toEqual([]);
+    expect(await saveSubmission(database, form({ image }), user.id, directory)).toMatchObject({ status: "pending" });
+    expect(await saveSubmission(database, form({ haov: "360", vaov: "180" }), user.id, directory)).toMatchObject({ status: "pending" });
   });
 
 });
