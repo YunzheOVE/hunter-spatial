@@ -35,14 +35,14 @@ describe("first-week tour", () => {
 
   it("assigns readable stop numbers, detour links, and GeoJSON pins", () => {
     expect(tourStopNumber(0)).toBe("1");
-    expect(tourStopNumber(4)).toBe("5");
-    expect(tourStopNumber(5)).toBe("5a");
-    expect(tourStopNumber(6)).toBe("6");
+    expect(tourStopNumber(3)).toBe("4");
+    expect(tourStopNumber(4)).toBe("4a");
+    expect(tourStopNumber(5)).toBe("5");
 
-    const detourMeta = tourStopMeta(5);
-    expect(detourMeta.parentIndex).toBe(4);
-    expect(detourMeta.prevMainIndex).toBe(4);
-    expect(detourMeta.nextMainIndex).toBe(6);
+    const detourMeta = tourStopMeta(4);
+    expect(detourMeta.parentIndex).toBe(3);
+    expect(detourMeta.prevMainIndex).toBe(3);
+    expect(detourMeta.nextMainIndex).toBe(5);
 
     const overlay = tourOverlayGeoJSON(graph, 3, false);
     expect(overlay.pins.features).toHaveLength(TOUR_STOPS.length);

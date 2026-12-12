@@ -40,13 +40,16 @@ export function isKnownLocation(locationId) {
 
 /** @param {DatabaseSync} database @param {string} locationId */
 export function findApprovedPanorama(database, locationId) {
+  const oldBasementId = /^WB[1-4]\d/.test(locationId) ? `W${locationId.slice(2)}` : locationId;
+  // Older uploads used the code without B. Keep it only when no room owns that code today.
+  const legacyId = oldBasementId !== locationId && !isKnownLocation(oldBasementId) ? oldBasementId : locationId;
   const row = database.prepare(`
     SELECT id, location_id, file_path, haov, vaov, v_offset
     FROM panoramas
-    WHERE location_id = ? AND status = 'approved'
+    WHERE location_id IN (?, ?) AND status = 'approved'
     ORDER BY reviewed_at DESC, id DESC
     LIMIT 1
-  `).get(locationId);
+  `).get(locationId, legacyId);
   if (!row) return null;
   return {
     id: Number(row.id),

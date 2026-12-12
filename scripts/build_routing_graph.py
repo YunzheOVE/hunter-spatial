@@ -22,6 +22,12 @@ from convert_to_geojson import (
 ROOT = Path(__file__).resolve().parents[1]
 OUT_PATH = ROOT / "apps" / "web" / "public" / "data" / "routing-graph.json"
 
+# Lexington Avenue end of the mapped West B1 passage to the station mezzanine.
+# https://www.mta.info/document/37321#page=7
+WEST_SUBWAY_NODE = "n_68394bfbf3e3e6c1ff725e40"
+WEST_SUBWAY_ID = "Subway Entrance"
+WEST_SUBWAY_NAME = "68th Street–Hunter College Subway Entrance"
+
 PUBLIC_ROOM_KEYWORDS = (
     "lobby",
     "entrance",
@@ -241,7 +247,7 @@ def build_routing_graph(
                 )
                 room_name = display_name
             else:
-                room_id = canonical_room_id(name, str((space.get("properties") or {}).get("externalId") or ""))
+                room_id = canonical_room_id(name, str((space.get("properties") or {}).get("externalId") or ""), level=map_info["level"])
                 room_name = name
 
             node_id = valid_nodes[0]
@@ -256,6 +262,15 @@ def build_routing_graph(
             lower_name = f"{room_name} {room_id}".lower()
             if not any(k in lower_name for k in PUBLIC_ROOM_KEYWORDS):
                 restricted_room_nodes.add(node_id)
+
+    subway = nodes.get(WEST_SUBWAY_NODE)
+    if subway and subway["building"] == "W" and subway["level"] == -1:
+        rooms[WEST_SUBWAY_ID] = {
+            "building": subway["building"],
+            "level": subway["level"],
+            "nodeId": WEST_SUBWAY_NODE,
+            "name": WEST_SUBWAY_NAME,
+        }
 
     return {
         "nodes": nodes,

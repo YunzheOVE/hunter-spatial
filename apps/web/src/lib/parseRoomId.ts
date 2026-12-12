@@ -11,6 +11,7 @@ const PREFIXES: Array<[string, CampusBuildingId]> = [
   ["BTB", "BTB"],
   ["TH", "TH"],
   ["EB", "E"],
+  ["WB", "W"],
   ["HN", "N"],
   ["HW", "W"],
   ["HE", "E"],
@@ -21,13 +22,19 @@ const PREFIXES: Array<[string, CampusBuildingId]> = [
 ];
 
 export function parseRoomId(raw: string): ParsedRoomId {
-  const id = raw.trim().toUpperCase();
+  const id = raw.trim().toUpperCase().replace(/^HW[\s-]*(?=WB\d)/, "");
   const prefix = PREFIXES.find(([token]) => id.startsWith(token));
   if (!prefix) {
     throw new Error(`Unknown building prefix: ${raw}`);
   }
   const [token, buildingId] = prefix;
   const rest = id.slice(token.length);
+
+  if (token === "WB") {
+    const basement = rest.match(/^([1-4])(\d+[A-Z]*)$/);
+    if (!basement) throw new Error(`Invalid room number: ${raw}`);
+    return { id, buildingId, floor: -Number(basement[1]), room: basement[2] };
+  }
 
   if ((token === "BTB" && rest.startsWith("C")) || (token === "TH" && rest.startsWith("B"))) {
     const concourseMatch = rest.slice(1).match(/^(\d+)([A-Z]?)$/);
@@ -65,5 +72,6 @@ export function parseRoomId(raw: string): ParsedRoomId {
 
 export function canonicalRoomId(parsed: ParsedRoomId): string {
   if (!parsed.floor) return parsed.id.replace(/[\s-]/g, "");
+  if (parsed.floor < 0) return `${parsed.buildingId}B${-parsed.floor}${parsed.room}`;
   return `${parsed.buildingId}${parsed.floor}${parsed.room}`;
 }

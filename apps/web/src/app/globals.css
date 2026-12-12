@@ -151,3 +151,29 @@ button:focus-visible, a:focus-visible, select:focus-visible {
   from { transform: scale(1.7); opacity: 0; }
   to { transform: scale(1); opacity: 1; }
 }
+
+/* The tour walker: a green dot with a soft pulse, like the "you are here" dot on a phone map. */
+.tour-walker {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #10b981;
+  border: 3px solid #fff;
+  box-shadow: 0 2px 6px rgba(6, 95, 70, 0.45);
+}
+.tour-walker::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  background: #10b981;
+  animation: walker-pulse 1.8s ease-out infinite;
+  z-index: -1;
+}
+@keyframes walker-pulse {
+  from { transform: scale(1); opacity: 0.6; }
+  to { transform: scale(2.6); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-walker::after { animation: none; }
+}

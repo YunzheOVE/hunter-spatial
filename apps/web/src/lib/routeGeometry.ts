@@ -1,4 +1,5 @@
 import type { RouteLeg, RouteResult, RouteTransition } from "./pathfinding";
+import { campusLevelCode } from "./campusLevels";
 
 export const STOREY_HEIGHT = 3.5;
 
@@ -331,10 +332,8 @@ export function routeToGeoJSON(route: RouteResult | null | undefined): RouteGeoJ
     if (tr.type === "bridge") {
       const destName = DEST_BUILDING_NAMES[tr.toBuilding] ?? tr.toBuilding;
       label = destName ? `Skybridge → ${destName}` : "Skybridge";
-    } else if (tr.type === "elevator") {
-      label = `Elevator → L${tr.toLevel}`;
-    } else if (tr.type === "stairs") {
-      label = `Stairs → L${tr.toLevel}`;
+    } else if (tr.type === "elevator" || tr.type === "stairs" || tr.type === "escalator") {
+      label = `${tr.type[0].toUpperCase()}${tr.type.slice(1)} → ${campusLevelCode(tr.toLevel)}`;
     }
 
     markerFeatures.push({

@@ -26,3 +26,11 @@ it("offers building choice, outdoor view and marks levels on the active route", 
   expect(html).toContain('aria-label="Level 2, on route"');
   expect(html).not.toContain('aria-label="Level 3, on route"');
 });
+
+it("shows Basement 1 immediately below Level 1 in West", () => {
+  const html = renderToStaticMarkup(createElement(LevelControl, {
+    levels: campusLevelsForSelection("W"), floor: 1, buildingId: "W", onSelect: () => {},
+  }));
+  expect(html).toMatch(/aria-label="Level 1".+aria-label="Basement 1"[^>]*>B1/);
+  expect(html).not.toContain('aria-label="Concourse"');
+});

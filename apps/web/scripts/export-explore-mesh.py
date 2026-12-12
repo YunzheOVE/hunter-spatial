@@ -1,12 +1,14 @@
 """Export the lightweight campus exteriors from the assembled Blender scene.
 
 Run Blender headless with the campus .blend open, then --python this file.
+Pass -- --west-only to replace just the West mesh in the existing map asset.
 The browser asset stores centimetre positions, normals and material colors.
 """
 
 import gzip
 import json
 import struct
+import sys
 from pathlib import Path
 
 import bpy
@@ -16,10 +18,10 @@ OUTPUT = Path(__file__).resolve().parent.parent / "public/data/hunter-exteriors.
 # at map scale, including the glass on the bridges and behind the West pillar.
 COLORS = {
     "W_concrete": (191, 184, 172),
-    "W_podium_concrete": (168, 160, 148),
+    "W_podium_concrete": (154, 151, 146),
     "W_entry_warm_granite": (173, 153, 135),
     "W_gallery_glazing": (109, 146, 158),
-    "W_lobby_glass": (91, 125, 144),
+    "W_lobby_glass": (80, 109, 115),
     "W_68th_recessed_door_glass": (100, 122, 129),
     "E_granite_aggregate": (176, 169, 157),
     "E_glass": (91, 126, 152),
@@ -44,6 +46,12 @@ def material_color(material):
     shader = next(n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
     fallback = tuple(channel(x) for x in shader.inputs["Base Color"].default_value[:3])
     rgb = COLORS.get(material.name, fallback)
+    if material.name == "W_station_guard_glass":
+        return (*rgb, 3)
+    if material.name == "W_podium_concrete":
+        return (*rgb, 4)
+    if material.name == "W_station_stair_rail":
+        return (*rgb, 5)
     glass = int("glass" in material.name or "glazing" in material.name or "storefront" in material.name)
     return (*rgb, 2 if material.name == "N_glass" else glass)
 
@@ -55,12 +63,17 @@ def export_mesh(obj):
     vertices = {}
     indices = []
     height_m = 0.0
-    for tri in mesh.loop_triangles:
+    # Draw the translucent guard over the already-rendered stairs and plaza.
+    triangles = sorted(mesh.loop_triangles, key=lambda tri: colors[tri.material_index][3] == 3)
+    for tri in triangles:
         name = obj.material_slots[tri.material_index].name
-        if name in {"W_Hunter_violet", "N_steel_frame"}:
+        if name in {"W_Hunter_violet", "W_plaza_paving", "N_steel_frame"}:
             continue
         local = [mesh.vertices[i].co for i in tri.vertices]
         points = [obj.matrix_world @ point for point in local]
+        if name == "W_station_granite" and min(p.z for p in points) < -0.02:
+            # The flat basemap has no underground cutout for the retaining walls.
+            continue
         normal = tri.normal
         height = max(p.z for p in points) - min(p.z for p in points)
         if name in {"W_roof_louver", "E_mechanical_louver"} and height < 0.25:
@@ -79,7 +92,11 @@ def export_mesh(obj):
                 continue
         for point in points:
             height_m = max(height_m, point.z)
-            position = tuple(round(x * 100) for x in point)
+            z = point.z
+            if name in {"W_station_tread", "W_station_tread_nose"}:
+                # Compress the staircase into the slab above the flat basemap so its treads stay visible.
+                z = 0.088 + z * 0.022
+            position = (round(point.x * 100), round(point.y * 100), round(z * 100))
             direction = tuple(round(x * 127) for x in normal)
             vertex = struct.pack("<3h3b4Bx", *position, *direction, *colors[tri.material_index])
             indices.append(vertices.setdefault(vertex, len(vertices)))
@@ -91,10 +108,20 @@ def export_mesh(obj):
 
 
 names = ("WestBuilding", "EastBuilding", "NorthBuilding", "ThomasHunterHall", "BakerTheatre", "Skybridges")
-sections = [export_mesh(bpy.data.objects[name]) for name in names]
 scene_origin = json.loads(Path(bpy.data.filepath).with_name("campus.json").read_text())["origin_lnglat"]
-asset = struct.pack("<2d", *scene_origin) + b"".join(sections)
+origin = struct.pack("<2d", *scene_origin)
+if "--west-only" in sys.argv:
+    current = gzip.decompress(OUTPUT.read_bytes())
+    if current[:len(origin)] != origin:
+        raise ValueError("The West mesh must use the current map asset's campus origin")
+    vertex_count, index_count, _ = struct.unpack_from("<IIf", current, len(origin))
+    section_end = len(origin) + struct.calcsize("<IIf") + vertex_count * 14 + index_count * (2 if vertex_count <= 65536 else 4)
+    asset = origin + export_mesh(bpy.data.objects[names[0]]) + current[section_end:]
+else:
+    asset = origin + b"".join(export_mesh(bpy.data.objects[name]) for name in names)
 compressed = gzip.compress(asset, mtime=0)
 assert len(compressed) < 1_500_000, len(compressed)
-OUTPUT.write_bytes(compressed)
+temp_path = OUTPUT.with_suffix(".tmp")
+temp_path.write_bytes(compressed)
+temp_path.replace(OUTPUT)
 print(f"Wrote {OUTPUT.name} ({len(compressed):,} bytes)")

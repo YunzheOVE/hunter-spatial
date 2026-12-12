@@ -31,7 +31,8 @@ BUILDINGS = {
 PREFIXES = (
     ("BTB", "BTB"),
     ("TH", "TH"),
-    ("WB", "W"),
+    (r"HW[\s-]*WB", "WB"),
+    ("WB", "WB"),
     ("EB", "EB"),
     ("HN", "N"),
     ("HW", "W"),
@@ -110,7 +111,7 @@ def format_facility_room(
     n_lower = name.lower()
     is_washroom = any(w in n_lower for w in ("washroom", "restroom", "toilet", "bathroom"))
 
-    canon = canonical_room_id(name, external_id)
+    canon = canonical_room_id(name, external_id, level=level)
     if canon and canon != name.strip():
         if is_washroom:
             return canon, f"{name.strip()} ({canon})"
@@ -148,7 +149,7 @@ def format_facility_room(
     return name.strip(), name.strip()
 
 
-def canonical_room_id(name: str, external_id: str = "") -> str:
+def canonical_room_id(name: str, external_id: str = "", *, level: int | None = None) -> str:
     """Return a searchable Hunter room code, or the display name for landmarks."""
     for value in (name, external_id):
         text = (value or "").strip().upper()
@@ -159,7 +160,9 @@ def canonical_room_id(name: str, external_id: str = "") -> str:
             room = match.group(1).replace("-", "")
             if room.startswith(building) and len(room) > len(building) and room[len(building)].isdigit():
                 room = room[len(building) :]
-            return f"{building}{room}"
+            # Some upstairs source labels use WB to mean West Building.
+            code = "W" if building == "WB" and level is not None and level >= 0 else building
+            return f"{code}{room}"
     return name.strip()
 
 
@@ -194,7 +197,7 @@ def _group_buildings(maps: list[dict], spaces_by_map: dict[str, list[dict]]) -> 
             continue
         for feature in spaces_by_map.get(mapped_map["id"], []):
             room_id = canonical_room_id(_feature_name(feature))
-            for prefix, building in (("BTB", "BTB"), ("TH", "TH"), ("EB", "E"), ("C", "N"), ("N", "N"), ("W", "W"), ("E", "E")):
+            for prefix, building in (("BTB", "BTB"), ("TH", "TH"), ("EB", "E"), ("WB", "W"), ("C", "N"), ("N", "N"), ("W", "W"), ("E", "E")):
                 if room_id.startswith(prefix) and room_id[len(prefix) : len(prefix) + 1].isdigit():
                     votes[group][building] += 1
                     break
@@ -476,7 +479,7 @@ def convert(
                     )
                     name = display_name
                 else:
-                    room_id = canonical_room_id(name, str(props.get("externalId") or ""))
+                    room_id = canonical_room_id(name, str(props.get("externalId") or ""), level=level)
                 color = venue_color or "#ffffff"
             elif layer == "Connection" or (not layer and is_walkable):
                 kind = "hallway"

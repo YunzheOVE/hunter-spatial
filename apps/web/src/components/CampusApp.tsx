@@ -5,7 +5,7 @@ import { RoomCard } from "./RoomCard";
 import { BuildingCard, type CampusEntrance } from "./BuildingCard";
 import { PanoramaModal } from "./PanoramaModal";
 import { ClassCountdown } from "./ClassCountdown";
-import { TourPanel } from "./TourPanel";
+import { TourPanel, type TourWalkProgress } from "./TourPanel";
 import { UploadPanel } from "./UploadPanel";
 import { LevelControl } from "./LevelControl";
 import { Glyph, WayfindingIcon, type WayfindingIconName } from "./WayfindingIcon";
@@ -13,6 +13,8 @@ import { ROOM_MEDIA } from "@/lib/roomMedia";
 import type { SessionUser } from "@/lib/uploads";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
+  campusLevelCode,
+  campusLevelName as levelName,
   campusLevelsForSelection,
   CAMPUS_TOP_FLOORS,
   type CampusBuildingId,
@@ -81,10 +83,6 @@ function buildingName(id: string) {
   return BUILDINGS.find((b) => b.id === id)?.name ?? `${id} Building`;
 }
 
-function levelName(level: number) {
-  return level === 0 ? "Concourse" : `Level ${level}`;
-}
-
 function transitionTime(seconds: number) {
   return seconds < 60 ? "Under a minute" : `About ${Math.round(seconds / 60)} min`;
 }
@@ -124,7 +122,10 @@ export function CampusApp() {
   const [entrances, setEntrances] = useState<CampusEntrance[]>([]);
   const [tourIndex, setTourIndex] = useState(0);
   const [tourOverview, setTourOverview] = useState(true);
-  const [tourCameraMode, setTourCameraMode] = useState<"stop" | "route">("stop");
+  // The animated walk to the current stop; the map reports progress and the floor follows the walker.
+  const [tourWalking, setTourWalking] = useState(false);
+  const [tourWalkPaused, setTourWalkPaused] = useState(false);
+  const [tourWalkProgress, setTourWalkProgress] = useState<TourWalkProgress>({ leg: 0, legFraction: 0, fraction: 0 });
   const [panoramaRoom, setPanoramaRoom] = useState<{ id: string; title: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -375,7 +376,7 @@ export function CampusApp() {
           const exitVerb =
             prevTransition.type === "elevator" ? "Exit elevator" :
             prevTransition.type === "stairs" ? "Exit stairwell" :
-            prevTransition.type === "bridge" ? "Continue" :
+            prevTransition.type === "escalator" ? "Exit escalator" :
             "Continue";
 
           if (i === legs.length - 1) {
@@ -610,12 +611,13 @@ export function CampusApp() {
     setBuildingId(null);
     setFloor(null);
     setTourOverview(true);
-    setTourCameraMode("stop");
+    setTourWalking(false);
     setPanel("tour");
   }
 
   // Each stop draws the indoor walk from the previous tour stop (or the stop the user is leaving).
-  function goToTourStop(index: number, accessibleOverride?: boolean) {
+  // With `walk`, the map walks the route to the stop first (skipped when the user prefers reduced motion).
+  function goToTourStop(index: number, accessibleOverride?: boolean, walk = false) {
     if (!routingGraph) return;
     const graph = tourGraph(routingGraph);
     const stop = TOUR_STOPS[index];
@@ -632,14 +634,32 @@ export function CampusApp() {
     setPickedBuilding(null);
     setPanel("tour");
     setTourOverview(false);
-    setTourCameraMode("stop");
     setTourIndex(index);
     setActiveRoute(route);
     setActiveLegIndex(null);
     setShowSteps(false);
     setBuildingId(route ? null : room.building as CampusBuildingId);
-    setFloor(room.level);
+    const walking = walk && Boolean(route?.legs.length) && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setTourWalking(walking);
+    setTourWalkPaused(false);
+    setTourWalkProgress({ leg: 0, legFraction: 0, fraction: 0 });
+    setFloor(walking && route ? route.legs[0].level : room.level);
+    setSelectedRoom(walking ? null : stop.roomId);
+  }
+
+  // Skip, or the walker reached the stop: settle on the stop's floor and room.
+  function finishTourWalk() {
+    if (!routingGraph) return;
+    const stop = TOUR_STOPS[tourIndex];
+    setTourWalking(false);
+    setFloor(tourGraph(routingGraph).rooms[stop.roomId].level);
     setSelectedRoom(stop.roomId);
+  }
+
+  function updateTourWalk(progress: TourWalkProgress) {
+    setTourWalkProgress(progress);
+    const level = activeRoute?.legs[progress.leg]?.level;
+    if (level != null) setFloor(level);
   }
 
   function toggleTourAccessible() {
@@ -651,6 +671,7 @@ export function CampusApp() {
   }
 
   function closeTour() {
+    setTourWalking(false);
     setActiveRoute(null);
     setActiveLegIndex(null);
     setSelectedRoom(null);
@@ -839,7 +860,7 @@ export function CampusApp() {
                   {sug.name && sug.name !== sug.id ? <span className="ml-1.5 text-[13px] text-[#5f6368]">{sug.name}</span> : null}
                 </span>
                 <span className="shrink-0 rounded bg-[#f1eaf7] px-1.5 py-0.5 text-[11px] font-semibold text-[#5b238a]">
-                  {sug.building} · L{sug.level === 0 ? "C" : sug.level}
+                  {sug.building} · {campusLevelCode(sug.level)}
                 </span>
               </button>
             ))}
@@ -897,7 +918,7 @@ export function CampusApp() {
           <div className="flex items-center gap-4 border-t-8 border-black/5 px-6 py-4">
             <div className="min-w-0 flex-1">
               <p className="text-[22px] font-bold text-[#137333]">{routeMinutes} min <span className="text-[15px] font-medium text-[#5f6368]">· {Math.round(activeRoute.totalDistanceMeters)} m</span></p>
-              <p className="mt-0.5 text-[13px] text-[#5f6368]">{activeRoute.fromRoom} → {activeRoute.toRoom} · {activeRoute.transitions.some((transition) => transition.type === "stairs") ? "Includes stairs" : "Step-free route"}</p>
+              <p className="mt-0.5 text-[13px] text-[#5f6368]">{activeRoute.fromRoom} → {activeRoute.toRoom} · {activeRoute.transitions.some((transition) => transition.type === "stairs") ? "Includes stairs" : activeRoute.transitions.some((transition) => transition.type === "escalator") ? "Includes escalators" : "Step-free route"}</p>
             </div>
             <button type="button" onClick={() => selectLeg(0)} disabled={!activeRoute.legs.length} className="flex h-11 items-center gap-2 rounded-full bg-[#5b238a] px-5 text-[15px] font-semibold text-white hover:bg-[#4b1d72] disabled:opacity-40">
               <Glyph size={18}>{ICONS.start}</Glyph>Start
@@ -919,22 +940,24 @@ export function CampusApp() {
     <TourPanel
       tourIndex={tourIndex}
       overview={tourOverview}
-      cameraMode={tourCameraMode}
       accessibleOnly={accessibleOnly}
       activeRoute={activeRoute}
-      currentFloor={floor}
       routingGraph={routingGraph}
       buildingName={buildingName}
+      walking={tourWalking}
+      walkPaused={tourWalkPaused}
+      walkProgress={tourWalkProgress}
       onSelectStop={(idx) => goToTourStop(idx)}
+      onWalkTo={(idx) => goToTourStop(idx, undefined, true)}
+      onTogglePause={() => setTourWalkPaused((paused) => !paused)}
+      onSkipWalk={finishTourWalk}
       onOverview={openTour}
-      onToggleCameraMode={() => setTourCameraMode((mode) => (mode === "stop" ? "route" : "stop"))}
-      onSelectFloor={(lvl) => setFloor(lvl)}
       onToggleAccessible={toggleTourAccessible}
-      onDirectionsFrom={(roomId) => startDirectionsFrom(routingGraph?.rooms[roomId] ? roomId : "Cooperman Library Welcome Desk")}
       onPanorama={(locationId, title) => setPanoramaRoom({ id: locationId, title })}
       onClose={closeTour}
     />
   );
+
 
   const signedInInitial = user?.name.trim().charAt(0).toUpperCase() || "?";
 
@@ -946,13 +969,17 @@ export function CampusApp() {
           floor={floor}
           panelOpen={panelVisible}
           selectedRoom={selectedRoom}
+          selectedRoomPoint={selectedInfo ? routingGraph?.nodes[selectedInfo.nodeId]?.coordinates : undefined}
           onSelectRoom={handleMapRoomClick}
           activeRoute={activeRoute}
           activeLegIndex={activeLegIndex}
           directionMode={directionMode}
           tourMode={panel === "tour"}
           tourOverview={tourOverview}
-          tourCameraMode={tourCameraMode}
+          tourWalking={tourWalking}
+          tourWalkPaused={tourWalkPaused}
+          onTourWalkProgress={updateTourWalk}
+          onTourWalkDone={finishTourWalk}
           tourGeoJSON={tourGeoJSON}
           onSelectTourStop={(idx) => goToTourStop(idx)}
           pickedBuilding={pickedBuilding}

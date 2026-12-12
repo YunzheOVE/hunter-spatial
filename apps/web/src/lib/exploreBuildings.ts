@@ -24,7 +24,7 @@ type Section = { vertices: Uint8Array; indices: Uint8Array; indexCount: number; 
 type Exterior = { origin: MercatorCoordinate; sections: Section[] };
 
 async function loadExterior(signal: AbortSignal): Promise<Exterior> {
-  const response = await fetch("/data/hunter-exteriors.bin.gz", { signal });
+  const response = await fetch("/data/hunter-exteriors.bin.gz?v=3", { signal });
   if (!response.ok || !response.body) throw new Error("Campus exterior asset unavailable");
   const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
   const bytes = await new Response(stream).arrayBuffer();
@@ -57,12 +57,12 @@ uniform mat4 camera;
 out vec3 surfaceNormal;
 out vec3 local;
 out vec3 color;
-flat out float glass;
+flat out float surfaceKind;
 void main() {
   local = position * 0.01;
   surfaceNormal = normal;
   color = material.rgb;
-  glass = material.a * 255.0;
+  surfaceKind = material.a * 255.0;
   gl_Position = camera * vec4(local, 1);
 }`;
 
@@ -71,7 +71,7 @@ precision highp float;
 in vec3 surfaceNormal;
 in vec3 local;
 in vec3 color;
-flat in float glass;
+flat in float surfaceKind;
 uniform float sceneTime;
 uniform float selected;
 uniform float holiday;
@@ -98,23 +98,32 @@ vec3 bulbs(vec3 n, out float glow) {
   return pick == 0 ? vec3(1.0, 0.24, 0.2) : pick == 1 ? vec3(0.2, 0.9, 0.45) : pick == 2 ? vec3(1.0, 0.8, 0.25) : pick == 3 ? vec3(0.35, 0.65, 1.0) : vec3(1.0, 0.93, 0.75);
 }
 void main() {
+  if (surfaceKind > 4.5 && local.z < 0.0) discard;
   vec3 n = normalize(surfaceNormal);
   float sun = max(0.0, dot(n, normalize(vec3(-0.5, -0.75, 0.95))));
   float baseShade = 0.74 + sun * 0.28;
   vec3 shaded = color * baseShade;
-  if (glass > 0.5) {
+  bool glazing = surfaceKind > 0.5 && surfaceKind < 3.5;
+  if (glazing) {
     float reflection = smoothstep(-0.35, 0.8, sin(dot(local.xy, vec2(0.048, 0.035)) + local.z * 0.12));
     shaded += vec3(0.08, 0.10, 0.12) * reflection;
   }
-  if (glass > 1.5) {
+  if (surfaceKind > 1.5 && surfaceKind < 2.5) {
     vec2 facade = vec2(dot(local.xy, vec2(-n.y, n.x)) / 1.35, local.z / 0.77);
     vec2 line = abs(fract(facade + 0.5) - 0.5);
     vec2 frame = 1.0 - smoothstep(vec2(0.025), vec2(0.025) + min(fwidth(facade), vec2(0.22)), line);
     shaded = mix(shaded, vec3(0.23, 0.25, 0.25), max(frame.x, frame.y) * 0.58);
   }
+  if (surfaceKind > 3.5 && surfaceKind < 4.5 && abs(n.z) < 0.2) {
+    vec2 panel = vec2(dot(local.xy, vec2(-n.y, n.x)) / 1.8, local.z / 1.15);
+    panel.x += mod(floor(panel.y), 2.0) * 0.5;
+    vec2 seam = abs(fract(panel + 0.5) - 0.5);
+    vec2 edge = 1.0 - smoothstep(vec2(0.005), vec2(0.005) + min(fwidth(panel), vec2(0.1)), seam);
+    shaded *= 1.0 - max(edge.x, edge.y) * 0.10;
+  }
   if (sceneTime > 1.5) {
     shaded *= vec3(0.50, 0.56, 0.71);
-    if (glass > 0.5 && local.z > 3.0 && abs(n.z) < 0.2) {
+    if (glazing && local.z > 3.0 && abs(n.z) < 0.2) {
       float bay = floor((local.x + local.y * 0.73) / 3.1);
       float floor = floor(local.z / 3.5);
       float glow = fract(sin(dot(vec2(bay, floor), vec2(42.138, 29.61))) * 12345.17);
@@ -126,7 +135,8 @@ void main() {
   float glow;
   vec3 bulb = bulbs(n, glow);
   shaded = mix(shaded, bulb * (sceneTime > 1.5 ? 1.25 : 1.0), glow);
-  pixel = vec4(mix(shaded, vec3(0.62, 0.43, 0.84), selected * 0.30), 1);
+  float opacity = surfaceKind > 2.5 && surfaceKind < 3.5 ? 0.22 : 1.0;
+  pixel = vec4(mix(shaded, vec3(0.62, 0.43, 0.84), selected * 0.30) * opacity, opacity);
 }`;
 
 function compile(gl: WebGL2RenderingContext, program: WebGLProgram, type: number, source: string) {

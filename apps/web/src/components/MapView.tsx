@@ -1,6 +1,6 @@
 "use client";
 
-import { LngLat, Map as MapLibreMap, NavigationControl, Popup, setWorkerUrl } from "maplibre-gl";
+import { LngLat, Map as MapLibreMap, Marker, NavigationControl, Popup, setWorkerUrl } from "maplibre-gl";
 import type { ExpressionSpecification, FilterSpecification, GeoJSONSource, PaddingOptions } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -43,15 +43,20 @@ type Props = {
   floor: number | null;
   panelOpen: boolean;
   selectedRoom: string | null;
+  selectedRoomPoint?: [number, number];
   onSelectRoom: (roomId: string) => void;
   activeRoute?: RouteResult | null;
   activeLegIndex?: number | null;
   directionMode?: boolean;
   tourMode?: boolean;
   tourOverview?: boolean;
-  tourCameraMode?: "stop" | "route";
   tourGeoJSON?: TourOverlayGeoJSON | null;
   onSelectTourStop?: (index: number) => void;
+  /** Animate a walker along `activeRoute` with a camera that follows it. */
+  tourWalking?: boolean;
+  tourWalkPaused?: boolean;
+  onTourWalkProgress?: (progress: { leg: number; legFraction: number; fraction: number }) => void;
+  onTourWalkDone?: () => void;
   pickedBuilding?: CampusBuildingId | null;
   onPickBuilding?: (id: CampusBuildingId) => void;
 };
@@ -483,7 +488,6 @@ function roomColor(selectedRoom: string | null, night = false): ExpressionSpecif
 // shortcut: ids found by matching basemap footprints to hunter-floors.geojson masses; recheck if the basemap or campus data changes.
 const BASEMAP_HUNTER_IDS = [1081114240, 2653453830, 2668640830, 2668865400, 36068380];
 
-// Level matters: some basement rooms share a room id with an upper floor (WB406 is stored as W406 on level -4).
 function selectedRoomFilter(roomId: string | null, level: number | null): FilterSpecification {
   return ["all", ["==", ["get", "kind"], "room"], ["==", ["get", "roomId"], roomId ?? "__none__"], ["==", ["get", "level"], level ?? 1]];
 }
@@ -587,11 +591,11 @@ function setMode(
   }
   map.setFilter("walls", indoorFilter("wall", floor, effectiveBuildingId));
 
-  const markerFilter = (
-    effectiveBuildingId == null
-      ? ["==", ["get", "level"], floor]
-      : ["all", ["==", ["get", "level"], floor], ["==", ["get", "building"], effectiveBuildingId]]
-  ) as FilterSpecification;
+  const markerFilter = [
+    "all",
+    ["==", ["get", "level"], floor],
+    ["in", ["get", "building"], ["literal", campusBuildingsAtLevel(effectiveBuildingId, floor)]],
+  ] as FilterSpecification;
 
   if (map.getLayer("campus-room-labels")) map.setFilter("campus-room-labels", markerFilter);
 
@@ -613,15 +617,19 @@ export function MapView({
   floor,
   panelOpen,
   selectedRoom,
+  selectedRoomPoint,
   onSelectRoom,
   activeRoute,
   activeLegIndex,
   directionMode = false,
   tourMode = false,
   tourOverview = false,
-  tourCameraMode = "stop",
   tourGeoJSON = null,
   onSelectTourStop,
+  tourWalking = false,
+  tourWalkPaused = false,
+  onTourWalkProgress,
+  onTourWalkDone,
   pickedBuilding = null,
   onPickBuilding,
 }: Props) {
@@ -640,6 +648,12 @@ export function MapView({
   const tourGeoJSONRef = useRef(tourGeoJSON);
   tourModeRef.current = tourMode;
   tourGeoJSONRef.current = tourGeoJSON;
+  const tourWalkPausedRef = useRef(tourWalkPaused);
+  tourWalkPausedRef.current = tourWalkPaused;
+  const onTourWalkProgressRef = useRef(onTourWalkProgress);
+  onTourWalkProgressRef.current = onTourWalkProgress;
+  const onTourWalkDoneRef = useRef(onTourWalkDone);
+  onTourWalkDoneRef.current = onTourWalkDone;
   const dataRef = useRef<FloorFeature[]>([]);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const basemapLayersRef = useRef<BasemapLayer[]>([]);
@@ -698,7 +712,7 @@ export function MapView({
         basemapLayersRef.current = (map.getStyle().layers ?? []).filter((layer) => layer.type !== "fill-extrusion").map(({ id, type }) => ({ id, type }));
         await Promise.all([registerCustomBadges(map), registerRouteMarkerIcons(map)]);
         if (cancelled) return;
-        const response = await fetch("/data/hunter-floors.geojson?v=10");
+        const response = await fetch("/data/hunter-floors.geojson?v=11");
         if (!response.ok) throw new Error(`Could not load floor data (${response.status})`);
         const data = await response.json();
         if (cancelled) return;
@@ -894,7 +908,7 @@ export function MapView({
         });
         map.addSource("campus-markers", {
           type: "geojson",
-          data: "/data/campus-markers.geojson?v=12",
+          data: "/data/campus-markers.geojson?v=14",
         });
         map.addLayer({
           id: "campus-room-labels",
@@ -983,7 +997,7 @@ export function MapView({
           source: "route-markers",
           layout: {
             "symbol-placement": "point",
-            "icon-image": ["match", ["get", "kind"], "start", "route-start", "route-destination"],
+            "icon-image": ["match", ["get", "kind"], "start", "route-start", "escalator", "badge-escalator", "route-destination"],
             "icon-size": 0.8,
             "icon-allow-overlap": true,
             "icon-ignore-placement": true,
@@ -1461,11 +1475,16 @@ export function MapView({
 
   useEffect(() => {
     const map = mapRef.current;
-    // Picking a room brings it into view; route framing below takes over in Directions.
+    // Use the routing point for places such as the subway entrance without a room polygon.
     if (!ready || !map || !selectedRoom || directionMode || tourMode) return;
-    fitRoom(map, dataRef.current, selectedRoom, floorRef.current, panelOpenRef.current);
+    const roomInView = fitRoom(map, dataRef.current, selectedRoom, floorRef.current, panelOpenRef.current);
+    if (!roomInView && selectedRoomPoint) {
+      const [lng, lat] = selectedRoomPoint;
+      const box: [number, number, number, number] = [lng, lat, lng, lat];
+      fitElevated(map, box, levelHeight(floorRef.current ?? 1), 52, cameraPadding(map, panelOpenRef.current), 18.8);
+    }
     return () => { map.stop(); };
-  }, [ready, selectedRoom, directionMode, tourMode]);
+  }, [ready, selectedRoom, selectedRoomPoint, directionMode, tourMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1532,19 +1551,9 @@ export function MapView({
 
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !tourMode) return;
+    if (!ready || !map || !tourMode || tourWalking) return;
     if (tourOverview) {
       fitFeatures(map, dataRef.current, null, null, panelOpenRef.current, null, null, false);
-      return () => { map.stop(); };
-    }
-    if (tourCameraMode === "route" && activeRoute) {
-      const floorLegs = activeRoute.legs.filter((l) => l.level === floor);
-      const routeBox = bboxOfCoords(floorLegs.flatMap((l) => l.coordinates));
-      if (routeBox) {
-        fitElevated(map, routeBox, levelHeight(floor ?? 1), 45, cameraPadding(map, panelOpenRef.current), 18.6);
-      } else {
-        fitFeatures(map, dataRef.current, floor, null, panelOpenRef.current, activeRoute, null, true);
-      }
       return () => { map.stop(); };
     }
     if (selectedRoom && fitRoom(map, dataRef.current, selectedRoom, floor, panelOpenRef.current, 18.9, { centerOnRoom: true, pitch: 45 })) {
@@ -1561,7 +1570,88 @@ export function MapView({
       fitFeatures(map, dataRef.current, floor, null, panelOpenRef.current, activeRoute, null, true);
     }
     return () => { map.stop(); };
-  }, [ready, tourMode, tourOverview, tourCameraMode, selectedRoom, floor, activeRoute]);
+  }, [ready, tourMode, tourOverview, tourWalking, selectedRoom, floor, activeRoute]);
+
+  // Tour walk: a dot walks the route leg by leg at an easy pace while a low camera trails it, turning with the path.
+  // Floor changes pause briefly so the next floor can fade in; the parent switches floors from the progress reports.
+  useEffect(() => {
+    const map = mapRef.current;
+    const route = activeRoute;
+    if (!ready || !map || !tourMode || !tourWalking || !route?.legs.length) return;
+    const metres = ([lng1, lat1]: [number, number], [lng2, lat2]: [number, number]) =>
+      Math.hypot((lng2 - lng1) * METERS_PER_DEGREE * Math.cos((lat1 * Math.PI) / 180), (lat2 - lat1) * METERS_PER_DEGREE);
+    const legs = route.legs.map((leg) => {
+      const cum = [0];
+      for (let i = 1; i < leg.coordinates.length; i++) cum.push(cum[i - 1] + metres(leg.coordinates[i - 1], leg.coordinates[i]));
+      return { leg, cum, length: cum[cum.length - 1] };
+    });
+    const total = legs.reduce((sum, item) => sum + item.length, 0) || 1;
+    const speed = Math.max(4, total / 40); // metres per second on screen; long walks stay under about 40 s
+    const element = document.createElement("div");
+    element.className = "tour-walker";
+    const marker = new Marker({ element }).setLngLat(legs[0].leg.coordinates[0]).addTo(map);
+    let legIndex = 0;
+    let along = 0;
+    let pause = 0;
+    let walked = 0;
+    let last = performance.now();
+    let lastReport = 0;
+    let bearing = map.getBearing();
+    let frame = 0;
+    const report = () => onTourWalkProgressRef.current?.({ leg: legIndex, legFraction: legs[legIndex].length ? along / legs[legIndex].length : 1, fraction: Math.min(1, walked / total) });
+    report();
+
+    const step = (now: number) => {
+      const dt = Math.min(64, now - last);
+      last = now;
+      if (!tourWalkPausedRef.current) {
+        if (pause > 0) pause -= dt;
+        else {
+          const move = (speed * dt) / 1000;
+          along += move;
+          walked += move;
+          if (along >= legs[legIndex].length) {
+            if (legIndex === legs.length - 1) {
+              onTourWalkProgressRef.current?.({ leg: legIndex, legFraction: 1, fraction: 1 });
+              onTourWalkDoneRef.current?.();
+              return;
+            }
+            const changesFloor = legs[legIndex + 1].leg.level !== legs[legIndex].leg.level;
+            legIndex++;
+            along = 0;
+            pause = changesFloor ? 1400 : 0;
+            report();
+          }
+        }
+      }
+      const { leg, cum, length } = legs[legIndex];
+      const points = leg.coordinates;
+      const d = Math.min(along, length);
+      let i = 1;
+      while (i < cum.length - 1 && cum[i] < d) i++;
+      const a = points[Math.max(0, i - 1)];
+      const b = points[Math.min(points.length - 1, i)];
+      const span = (cum[i] ?? 0) - (cum[i - 1] ?? 0);
+      const t = span > 0 ? (d - cum[i - 1]) / span : 0;
+      const position: [number, number] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      if (span > 0) {
+        const heading = (Math.atan2((b[0] - a[0]) * Math.cos((a[1] * Math.PI) / 180), b[1] - a[1]) * 180) / Math.PI;
+        bearing += ((((heading - bearing) % 360) + 540) % 360 - 180) * 0.05;
+      }
+      const height = levelHeight(leg.level);
+      map.jumpTo({ center: liftedOnGround(map, position, height), zoom: 20.2, pitch: 60, bearing, padding: cameraPadding(map, panelOpenRef.current) });
+      marker.setLngLat(liftedOnGround(map, position, height));
+      if (now - lastReport > 150) { lastReport = now; report(); }
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(frame);
+      marker.remove();
+      // jumpTo keeps its padding; clear it so later fits keep their own framing.
+      map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
+    };
+  }, [ready, tourMode, tourWalking, activeRoute]);
 
   async function savePostcardNow() {
     const root = rootRef.current?.parentElement;

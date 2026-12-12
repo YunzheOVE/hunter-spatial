@@ -15,6 +15,7 @@ import zipfile
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.append(str(ROOT_DIR / "scripts"))
+from build_routing_graph import WEST_SUBWAY_ID, WEST_SUBWAY_NAME, WEST_SUBWAY_NODE
 from convert_to_geojson import load_spaces, _group_buildings, parse_level
 
 FLOORS_GEOJSON = ROOT_DIR / "apps" / "web" / "public" / "data" / "hunter-floors.geojson"
@@ -264,6 +265,26 @@ def build_markers() -> dict:
                         },
                     }
                 )
+
+    subway = nodes.get(WEST_SUBWAY_NODE)
+    if subway and subway["building"] == "W" and subway["level"] == -1:
+        markers.append({
+            "type": "Feature",
+            "geometry": {"type": "Point", "coordinates": subway["coordinates"]},
+            "properties": {
+                "id": "marker-west-subway-entrance",
+                "kind": "entrance",
+                "category": "subway",
+                "iconBadge": "badge-subway",
+                "displayCode": WEST_SUBWAY_ID,
+                "name": WEST_SUBWAY_NAME,
+                "roomId": WEST_SUBWAY_ID,
+                "building": subway["building"],
+                "level": subway["level"],
+                "base": 0,
+                "height": 0.5,
+            },
+        })
 
     print(f"Generated {len(markers)} campus markers.")
     return {"type": "FeatureCollection", "features": markers}

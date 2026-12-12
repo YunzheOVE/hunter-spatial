@@ -65,6 +65,55 @@ describe("Client-side Pathfinding Engine", () => {
     }
   });
 
+  it("uses and labels the West escalators from the lobby to Level 6", () => {
+    const route = findRoute(testGraphData, "West Building Lobby", "W615");
+    expect(route?.transitions.map(({ type, toLevel }) => [type, toLevel])).toEqual([
+      ["escalator", 2], ["escalator", 3], ["escalator", 4], ["escalator", 5], ["escalator", 6],
+    ]);
+    expect(route?.transitions[0].description).toBe("Take Escalator from Level 1 to Level 2");
+    const stepFree = findRoute(testGraphData, "West Building Lobby", "W615", { accessibleOnly: true });
+    expect(stepFree?.transitions.map(({ type }) => type)).toEqual(["elevator"]);
+  });
+
+  it.each([["W113", "W224"], ["W224", "W113"]])(
+    "prefers the West escalator from %s to %s and uses an elevator in step-free mode",
+    (from, to) => {
+      const route = findRoute(testGraphData, from, to);
+      expect(route?.transitions.map(({ type }) => type)).toEqual(["escalator"]);
+      const stepFree = findRoute(testGraphData, from, to, { accessibleOnly: true });
+      expect(stepFree?.transitions.map(({ type }) => type)).toEqual(["elevator"]);
+    },
+  );
+
+  it("uses the West escalators from Basement 2 to Level 7", () => {
+    const route = findRoute(testGraphData, "WB2-WOMEN", "W704");
+    expect(route?.legs.map(({ level }) => level)).toEqual([-2, -1, 1, 2, 3, 4, 5, 6, 7]);
+    expect(route?.transitions.map(({ type }) => type)).toEqual(Array(8).fill("escalator"));
+  });
+
+  it("avoids a private-room cutoff when the escalator-only path runs through W714", () => {
+    const route = findRoute(testGraphData, "W615", "W715");
+    expect(route?.toRoom).toBe("W715");
+    expect(route?.nodePath).not.toContain(testGraphData.rooms.W714.nodeId);
+  });
+
+  it("routes between the subway entrance on West B1 and campus rooms", () => {
+    const entrance = resolveRoom(testGraphData, "subway");
+    expect(entrance?.room).toMatchObject({ building: "W", level: -1 });
+    const arrival = findRoute(testGraphData, "W305", "subway");
+    expect(arrival?.legs.at(-1)).toMatchObject({ building: "W", level: -1 });
+    expect(arrival?.transitions.at(-1)?.description).toContain("to Basement 1");
+    const departure = findRoute(testGraphData, "subway", "W305");
+    expect(departure?.transitions[0]).toMatchObject({ type: "escalator", fromLevel: -1, toLevel: 1 });
+  });
+
+  it("keeps West basement room codes distinct from upstairs room codes", () => {
+    expect(resolveRoom(testGraphData, "HW-WB311")).toMatchObject({ roomId: "WB311", room: { level: -3 } });
+    expect(resolveRoom(testGraphData, "W311")).toBeNull();
+    expect(resolveRoom(testGraphData, "W406")?.room.level).toBe(4);
+    expect(findRoute(testGraphData, "Subway Entrance", "WB406")?.legs.at(-1)?.level).toBe(-4);
+  });
+
   it("handles identical start and destination gracefully", () => {
     const route = findRoute(testGraphData, "N304", "N304");
     expect(route).not.toBeNull();
@@ -264,6 +313,28 @@ describe("travel time model", () => {
     expect(edgeSeconds("stairs", 0, 18, 7)).toBe(154);
     expect(edgeSeconds("stairs", 0, 7, 18)).toBe(242);
     expect(edgeSeconds("elevator", 0, 7, 18)).toBe(156);
+    expect(edgeSeconds("escalator", 0, -1, 1)).toBe(edgeSeconds("escalator", 0, 1, 2));
+  });
+
+  it("applies uphill and downhill stair costs in the direction of travel", () => {
+    const graph: RoutingGraphData = {
+      nodes: {
+        bottom: { coordinates: [0, 0], building: "N", level: 1 },
+        top: { coordinates: [0, 0], building: "N", level: 2 },
+        landing: { coordinates: [0.00005, 0], building: "N", level: 1 },
+      },
+      edges: [
+        { from: "bottom", to: "top", type: "stairs", distance: 3.5, accessible: false },
+        { from: "bottom", to: "landing", type: "walk", distance: 5.56, accessible: true },
+        { from: "landing", to: "top", type: "escalator", distance: 6.57, accessible: false },
+      ],
+      rooms: {
+        bottom: { building: "N", level: 1, nodeId: "bottom", name: "Bottom" },
+        top: { building: "N", level: 2, nodeId: "top", name: "Top" },
+      },
+    };
+    expect(findRoute(graph, "bottom", "top")?.transitions[0].type).toBe("escalator");
+    expect(findRoute(graph, "top", "bottom")?.transitions[0].type).toBe("stairs");
   });
 
   it("makes stairs faster for short climbs and the elevator faster for long ones", () => {
