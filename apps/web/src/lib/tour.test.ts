@@ -19,8 +19,15 @@ describe("first-week tour", () => {
     for (const stop of TOUR_STOPS) if (!stop.roomId.startsWith("Skybridge")) expect(floorRooms.has(stop.roomId), stop.roomId).toBe(true);
   });
 
-  it("every stop photo exists in public/", () => {
-    for (const stop of TOUR_STOPS) if (stop.photo) expect(fs.existsSync(path.resolve(__dirname, "../../public", `.${stop.photo.src}`)), stop.photo.src).toBe(true);
+  it("every stop has a local photo, a description and an attribution link", () => {
+    for (const stop of TOUR_STOPS) {
+      const photo = stop.photo;
+      if (!photo) throw new Error(`Missing tour photo for ${stop.title}`);
+      expect(photo.alt).toBeTruthy();
+      expect(photo.credit).toBeTruthy();
+      expect(photo.href).toMatch(/^https:\/\//);
+      expect(fs.existsSync(path.resolve(__dirname, "../../public", `.${photo.src}`)), photo.src).toBe(true);
+    }
   });
 
   // Main path skips detours; each detour is reached from the stop before it and returns to the next main stop.

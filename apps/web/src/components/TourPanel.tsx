@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { findRoute, type RouteResult, type RoutingGraphData } from "@/lib/pathfinding";
 import { ROOM_MEDIA } from "@/lib/roomMedia";
 import type { ApprovedPanorama } from "@/lib/panorama";
@@ -9,10 +9,11 @@ import { Glyph, WayfindingIcon, type WayfindingIconName } from "./WayfindingIcon
 
 export type TourWalkProgress = { leg: number; legFraction: number; fraction: number };
 
-const iconButton = "flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#4b4f58] transition hover:bg-black/8";
-const pillButton = "border border-black/10 bg-white/85 hover:bg-white";
-const primaryButton = "h-10 min-w-0 flex-[2] truncate rounded-full bg-[#5b238a] px-4 text-sm font-semibold text-white transition hover:bg-[#4b1d72]";
-const ghostButton = `h-10 flex-1 rounded-full text-sm font-semibold text-[#5b238a] transition ${pillButton}`;
+const iconButton = "flex size-10 shrink-0 items-center justify-center rounded-full text-[#453851] hover:bg-black/5";
+const primaryButton = "flex min-h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-full bg-[#5b238a] px-3 text-sm leading-tight font-semibold text-white hover:bg-[#4b1d72]";
+const ghostButton = "flex min-h-11 items-center justify-center rounded-full bg-[#efe8f6] px-4 text-sm font-semibold text-[#512078] hover:bg-[#e7daf2]";
+const footer = "tour-footer flex shrink-0 gap-2 border-t border-[#37214e]/10 px-4 py-3";
+const overline = "text-[11px] leading-4 font-bold tracking-[0.08em] text-[#65288e] uppercase";
 
 const STOP_ICONS: Record<TourIcon, ReactNode> = {
   door: <path d="M6 21V4h12v17M3 21h18M14 12h1" />,
@@ -33,7 +34,7 @@ function levelLabel(level: number) {
 function Passport({ stamps, fresh, current }: { stamps: TourStamps; fresh: string | null; current: string | null }) {
   const count = MAIN_TOUR_STOPS.filter((stop) => stamps.stops.includes(stop.roomId)).length;
   return (
-    <ol aria-label={`Tour passport: ${count} of ${MAIN_TOUR_STOPS.length} stamps`} className="flex justify-between gap-1.5">
+    <ol aria-label={`Tour passport: ${count} of ${MAIN_TOUR_STOPS.length} stamps`} className="flex justify-between gap-2">
       {MAIN_TOUR_STOPS.map((stop, i) => {
         const done = stamps.stops.includes(stop.roomId);
         const now = !done && stop.roomId === current;
@@ -42,7 +43,7 @@ function Passport({ stamps, fresh, current }: { stamps: TourStamps; fresh: strin
             key={stop.roomId}
             title={`${stop.title}${done ? " · stamped" : ""}`}
             style={{ rotate: done ? `${STAMP_TILT[i]}deg` : undefined }}
-            className={`flex aspect-square min-w-0 flex-1 items-center justify-center rounded-full ${done ? "bg-[#5b238a] text-white shadow-[inset_0_0_0_2px_#5b238a,inset_0_0_0_4px_#fff]" : now ? "border-2 border-[#10b981] text-[#10b981]" : "border-2 border-dashed border-[#5b238a]/25 text-[#5b238a]/30"} ${fresh === stop.roomId ? "animate-[stamp_.45s_cubic-bezier(.2,.9,.3,1.3)] motion-reduce:animate-none" : ""}`}
+            className={`flex aspect-square max-w-10 min-w-0 flex-1 items-center justify-center rounded-full ${done ? "bg-[#5b238a] text-white shadow-[inset_0_0_0_2px_#5b238a,inset_0_0_0_4px_#fff]" : now ? "border-2 border-[#10b981] text-[#10b981]" : "border-2 border-dashed border-[#5b238a]/25 text-[#795a93]"} ${fresh === stop.roomId ? "animate-[stamp_.45s_cubic-bezier(.2,.9,.3,1.3)] motion-reduce:animate-none" : ""}`}
           >
             <span className="sr-only">{stop.title}{done ? ", stamped" : ", not yet"}</span>
             <Glyph size={18}>{STOP_ICONS[stop.icon]}</Glyph>
@@ -106,7 +107,7 @@ export function TourPanel({
   onPanorama: (locationId: string, title: string) => void;
   onClose: () => void;
 }) {
-  const [allStopsOpen, setAllStopsOpen] = useState(false);
+  const photoDialog = useRef<HTMLDialogElement>(null);
   const [minimized, setMinimized] = useState(false);
   const [finished, setFinished] = useState(false);
   const [factOpen, setFactOpen] = useState(false);
@@ -144,7 +145,7 @@ export function TourPanel({
     setStamps(next);
   }, [stop.roomId, overview, walking]);
 
-  useEffect(() => { setFactOpen(false); }, [stop.roomId]);
+  useEffect(() => { setFactOpen(false); setMinimized(false); setFinished(false); }, [stop.roomId, overview]);
 
   useEffect(() => {
     if (overview) return;
@@ -157,48 +158,41 @@ export function TourPanel({
     return () => controller.abort();
   }, [stop.roomId, overview]);
 
+  const count = MAIN_TOUR_STOPS.filter(item => stamps.stops.includes(item.roomId)).length;
+  const remaining = TOUR_STOPS.findIndex(item => !item.optional && !stamps.stops.includes(item.roomId));
+  const resume = remaining > 0 && count > 0;
   const closeButton = (
-    <button type="button" onClick={onClose} aria-label="End tour" className={iconButton}>
-      <Glyph size={16}><path d="M6 6l12 12M18 6 6 18" /></Glyph>
+    <button type="button" onClick={onClose} aria-label="End tour" title="End tour" className={iconButton}>
+      <Glyph size={18}><path d="M6 6l12 12M18 6 6 18" /></Glyph>
     </button>
   );
   const stepFreeChip = (
-    <button
-      type="button"
-      aria-pressed={accessibleOnly}
-      onClick={onToggleAccessible}
-      className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${accessibleOnly ? "bg-[#5b238a] text-white" : `${pillButton} text-[#5b238a]`}`}
-    >
+    <button type="button" aria-pressed={accessibleOnly} onClick={onToggleAccessible}
+      className={`flex min-h-9 shrink-0 items-center gap-1 rounded-full px-3 text-xs font-semibold ${accessibleOnly ? "bg-[#5b238a] text-white" : "bg-[#f0e9f6] text-[#512078]"}`}>
+      {accessibleOnly ? <Glyph size={15}><path d="m4 12 5 5 11-11" /></Glyph> : <WayfindingIcon name="elevator" size={16} />}
       Step-free
     </button>
   );
+  const stopLabel = stop.optional ? `Detour ${tourStopNumber(tourIndex)}` : `Stop ${progress} of ${MAIN_TOUR_STOPS.length}`;
+  const arrow = <WayfindingIcon name="forward" size={17} className="shrink-0" />;
 
   if (finished) {
-    const buildings = new Set(MAIN_TOUR_STOPS.map((item) => graph?.rooms[item.roomId]?.building).filter(Boolean)).size;
+    const complete = remaining === -1;
     return (
       <>
-        <div className="flex items-start justify-between gap-2 border-b border-black/10 px-4 pt-3 pb-2.5">
-          <div>
-            <p className="text-[10px] font-bold tracking-wider text-[#5b238a] uppercase">Tour complete</p>
-            <h2 className="text-lg leading-6 font-bold text-[#1f1f1f]">You know your way around Hunter</h2>
-          </div>
-          {closeButton}
+        <header className="flex shrink-0 items-center justify-between px-5 py-2 md:pt-4">
+          <p className={overline}>Tour passport</p>{closeButton}
+        </header>
+        <div className="tour-enter min-h-0 flex-1 overflow-y-auto px-5 pb-5">
+          <h2 className="mb-4 text-xl font-bold">{complete ? "You’ve explored Hunter!" : `${count} of ${MAIN_TOUR_STOPS.length} stops visited`}</h2>
+          <Passport stamps={stamps} fresh={freshStamp} current={null} />
+          <p className="mt-4 text-sm leading-5 text-[#554e5d]">{complete ? "All six stamps are yours. Search for a room to plan your next walk." : "You can visit the stops you skipped or come back later."} Your stamps stay on this device.</p>
         </div>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
-          <Passport stamps={stamps} fresh={null} current={null} />
-          <dl className="grid grid-cols-3 gap-2">
-            {[["Stops", MAIN_TOUR_STOPS.length], ["Minutes walked", loopMinutes ?? "–"], ["Buildings", buildings]].map(([label, value]) => (
-              <div key={label} className="rounded-xl bg-white/60 px-2.5 py-2">
-                <dt className="text-[11px] font-semibold text-[#5f6368]">{label}</dt>
-                <dd className="text-2xl font-bold text-[#5b238a] tabular-nums">{value}</dd>
-              </div>
-            ))}
-          </dl>
-          <p className="text-[13.5px] leading-5 text-[#2f3337]">Search any room to get walking directions from wherever you are. Your stamps stay saved on this device.</p>
-        </div>
-        <div className="flex shrink-0 gap-2 border-t border-black/10 px-4 py-2.5">
-          <button type="button" onClick={() => { setFinished(false); onOverview(); }} className={ghostButton}>Take it again</button>
-          <button type="button" onClick={onClose} className={primaryButton}>Explore on my own</button>
+        <div className={footer}>
+          <button type="button" onClick={onOverview} className={ghostButton}>All stops</button>
+          {complete
+            ? <button type="button" onClick={onClose} className={primaryButton}>Explore on my own</button>
+            : <button type="button" onClick={() => onSelectStop(remaining)} className={primaryButton}>Visit stop {tourStopNumber(remaining)} {arrow}</button>}
         </div>
       </>
     );
@@ -207,88 +201,77 @@ export function TourPanel({
   if (overview) {
     return (
       <>
-        <div className="flex items-start justify-between gap-2 border-b border-black/10 px-4 pt-3 pb-3">
-          <div className="min-w-0 flex-1 space-y-2.5">
-            <div>
-              <p className="text-[10px] font-bold tracking-wider text-[#5b238a] uppercase">Campus tour</p>
-              <h2 className="text-lg leading-6 font-bold text-[#1f1f1f]">Your first week at Hunter</h2>
-            </div>
-            <Passport stamps={stamps} fresh={null} current={null} />
+        <header className="shrink-0 border-b border-black/10 px-4 pb-3 md:px-5 md:pt-4">
+          <div className="flex items-center justify-between">
+            <p className={overline}>Campus tour</p>{closeButton}
           </div>
-          {closeButton}
-        </div>
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3">
-          <p className="px-0.5 text-[13.5px] leading-5 text-[#2f3337]">Walk the campus the way the student ambassadors do: where to eat, study, fix registration and hang out. Collect a stamp at every stop.</p>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="rounded-full bg-[#10b981]/15 px-2.5 py-1 text-[11px] font-semibold text-[#065f46]">{MAIN_TOUR_STOPS.length} stops</span>
-            {loopMinutes ? <span className="rounded-full bg-[#10b981]/15 px-2.5 py-1 text-[11px] font-semibold text-[#065f46] tabular-nums">{loopMinutes} min walking</span> : null}
+          <h2 className="text-[21px] leading-7 font-bold tracking-tight">Your first week at Hunter</h2>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <p className="text-[13px] font-medium text-[#514858]">{MAIN_TOUR_STOPS.length} stops{loopMinutes ? ` · ${loopMinutes} min walk` : ""}</p>
             {stepFreeChip}
           </div>
-          <ol className="space-y-0.5">
+        </header>
+        <div key="itinerary" className="tour-enter min-h-0 flex-1 overflow-y-auto px-2 py-1.5 md:px-3">
+          <ol aria-label={`Tour passport: ${count} of ${MAIN_TOUR_STOPS.length} stamps`}>
             {TOUR_STOPS.map((item, idx) => {
               const room = graph?.rooms[item.roomId];
+              const visited = stamps.stops.includes(item.roomId);
               return (
                 <li key={item.roomId}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectStop(idx)}
-                    className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left transition hover:bg-white/50 ${item.optional ? "ml-3.5 w-[calc(100%-0.875rem)] border-l-2 border-[#5b238a]/25" : ""}`}
-                  >
-                    <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${item.optional ? "bg-white/65 text-[#5b238a]" : "bg-[#5b238a] text-white"}`}>
-                      {tourStopNumber(idx)}
+                  <button type="button" onClick={() => onSelectStop(idx)}
+                    className={`group flex w-full items-center gap-3 rounded-xl py-2 pr-2 text-left hover:bg-[#5b238a]/6 ${item.optional ? "pl-6" : "pl-2"}`}>
+                    <span className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${visited ? "bg-[#dcf5ea] text-[#076048]" : item.optional ? "bg-[#eee6f5] text-[#5b238a]" : "bg-[#5b238a] text-white"}`}>
+                      {visited ? <><span className="sr-only">{tourStopNumber(idx)} visited</span><Glyph size={16}><path d="m4 12 5 5 11-11" /></Glyph></> : tourStopNumber(idx)}
                     </span>
+                    {item.photo ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={item.photo.src} alt="" className="size-11 shrink-0 rounded-[10px] object-cover md:h-12 md:w-[62px]" />
+                    ) : null}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-semibold text-[#1f1f1f]">{item.title}</span>
-                      <span className="block truncate text-[11px] text-[#5f6368]">
-                        {room ? `${buildingName(room.building)} · ${levelLabel(room.level)}` : ""}
-                        {item.optional ? " · Detour" : ""}
+                      <span className="block text-sm leading-[18px] font-semibold">{item.title}</span>
+                      <span className="mt-0.5 block text-xs leading-4 text-[#5b5362]">
+                        {room ? `${buildingName(room.building)} · ${levelLabel(room.level)}` : ""}{item.optional ? " · Detour" : ""}
                       </span>
                     </span>
+                    <span className="text-[#84798d] group-hover:text-[#5b238a]"><Glyph size={16}><path d="m9 5 7 7-7 7" /></Glyph></span>
                   </button>
                 </li>
               );
             })}
           </ol>
         </div>
-        <div className="shrink-0 border-t border-black/10 px-3.5 py-2.5">
-          <button type="button" onClick={() => onSelectStop(0)} className="h-10 w-full rounded-full bg-[#5b238a] text-sm font-semibold text-white transition hover:bg-[#4b1d72]">
-            Start the tour
+        <div className={footer}>
+          {resume ? <button type="button" onClick={() => onSelectStop(0)} className={ghostButton}>Restart</button> : null}
+          <button type="button" onClick={() => onSelectStop(resume ? remaining : 0)} className={primaryButton}>
+            {resume ? `Resume at stop ${tourStopNumber(remaining)}` : "Start the tour"} {arrow}
           </button>
         </div>
       </>
     );
   }
 
-  const stopLabel = stop.optional ? `Detour ${tourStopNumber(tourIndex)}` : `Stop ${progress} of ${MAIN_TOUR_STOPS.length}`;
-
   if (walking && activeRoute) {
     const step = walkInstruction(activeRoute, walkProgress, stop.title, buildingName);
     const levels = [...new Set(activeRoute.legs.map((leg) => leg.level))];
     return (
       <>
-        <div className="shrink-0 space-y-2.5 border-b border-black/10 px-4 pt-3 pb-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[10px] font-bold tracking-wider text-[#5b238a] uppercase">Walking to {stopLabel.toLowerCase()}</p>
-            <span className="rounded-full bg-[#10b981]/15 px-2.5 py-0.5 text-[11px] font-semibold text-[#065f46] tabular-nums">{routeMinutes} min walk</span>
-          </div>
-          <Passport stamps={stamps} fresh={null} current={stop.optional ? null : stop.roomId} />
-        </div>
-        <div aria-live="polite" className="space-y-3 px-4 py-3.5">
-          <p className="truncate text-[13px] text-[#5f6368]">To <b className="text-[#1f1f1f]">{stop.title}</b></p>
-          <p className="flex min-h-12 items-center gap-3 text-[17px] leading-6 font-bold text-[#1f1f1f]">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#5b238a]/10 text-[#5b238a]"><WayfindingIcon name={step.icon} size={22} /></span>
+        <header className="flex shrink-0 items-center justify-between px-4 md:pt-3">
+          <p className={overline}>Walking to {stopLabel.toLowerCase()}</p>{closeButton}
+        </header>
+        <div key="walk" className="tour-enter min-h-0 flex-1 overflow-y-auto px-4 pb-3">
+          <h2 className="text-lg font-bold">{stop.title}</h2>
+          <p className="text-xs text-[#595060]">{routeMinutes} min walk{levels.length > 1 ? ` · ${levels.map(level => level === 0 ? "C" : `L${level}`).join(" → ")}` : ""}</p>
+          <p aria-live="polite" className="my-3 flex items-center gap-3 text-sm leading-5 font-semibold">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#f0e9f6] text-[#5b238a]"><WayfindingIcon name={step.icon} size={22} /></span>
             {step.text}
           </p>
-          <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-[#5b238a]/12">
-            <div className="h-full rounded-full bg-[#10b981] transition-[width] duration-200 ease-linear" style={{ width: `${Math.round(walkProgress.fraction * 100)}%` }} />
+          <div role="progressbar" aria-label="Walk progress" aria-valuenow={Math.round(walkProgress.fraction * 100)} className="h-1.5 overflow-hidden rounded-full bg-[#eae4ef]">
+            <div className="h-full origin-left rounded-full bg-[#0b946b] transition-transform duration-150 ease-linear" style={{ transform: `scaleX(${walkProgress.fraction})` }} />
           </div>
-          {levels.length > 1 ? (
-            <p className="text-[11px] font-semibold text-[#5b238a]">{levels.map((level) => (level === 0 ? "C" : `L${level}`)).join(" → ")}</p>
-          ) : null}
         </div>
-        <div className="flex shrink-0 gap-2 border-t border-black/10 px-4 py-2.5">
+        <div className={footer}>
           <button type="button" onClick={onTogglePause} className={ghostButton}>{walkPaused ? "Resume" : "Pause"}</button>
-          <button type="button" onClick={onSkipWalk} className={primaryButton}>Skip to stop</button>
+          <button type="button" onClick={onSkipWalk} className={primaryButton}>Skip to stop {arrow}</button>
         </div>
       </>
     );
@@ -296,148 +279,84 @@ export function TourPanel({
 
   const photo = stop.photo;
   const nextStop = nextMainIndex >= 0 ? TOUR_STOPS[nextMainIndex] : null;
+  const location = tourRoom ? `${buildingName(tourRoom.building)} · ${levelLabel(tourRoom.level)}` : "";
+  const code = /^(W|E|N|TH)\d+$/.test(stop.roomId) ? ` · ${stop.roomId}` : "";
 
   return (
     <>
-      <div className={`shrink-0 space-y-2.5 px-4 pt-3 pb-3 ${minimized ? "" : "border-b border-black/10"}`}>
-        <div className="flex items-center justify-between gap-1.5">
-          <h2 className="min-w-0 flex-1 truncate text-[15px] font-bold text-[#1f1f1f]">{minimized ? `${tourStopNumber(tourIndex)}. ${stop.title}` : "First-week tour"}</h2>
-          <button
-            type="button"
-            aria-expanded={allStopsOpen}
-            onClick={() => { setMinimized(false); setAllStopsOpen(!allStopsOpen); }}
-            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${allStopsOpen ? "bg-[#5b238a] text-white" : `${pillButton} text-[#3c4043]`}`}
-          >
-            All stops
-          </button>
-          <button
-            type="button"
-            aria-expanded={!minimized}
-            aria-label={minimized ? "Expand tour card" : "Minimize tour card"}
-            title={minimized ? "Expand tour card" : "Minimize tour card"}
-            onClick={() => setMinimized(!minimized)}
-            className={iconButton}
-          >
-            <Glyph size={15}>{minimized ? <path d="m6 15 6-6 6 6" /> : <path d="m6 9 6 6 6-6" />}</Glyph>
-          </button>
-          {closeButton}
-        </div>
-        {minimized ? null : <Passport stamps={stamps} fresh={freshStamp} current={stop.optional ? null : stop.roomId} />}
-      </div>
-
-      {minimized ? null : (
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3">
-          {allStopsOpen ? (
-            <div className="space-y-1.5">
-              <button
-                type="button"
-                onClick={() => { setAllStopsOpen(false); onOverview(); }}
-                className="w-full rounded-xl bg-[#5b238a]/12 px-3 py-2 text-left text-xs font-semibold text-[#5b238a] hover:bg-[#5b238a]/20"
-              >
-                Back to the tour overview
-              </button>
-              <ol className="space-y-0.5">
-                {TOUR_STOPS.map((item, idx) => {
-                  const room = graph?.rooms[item.roomId];
-                  const current = idx === tourIndex;
-                  return (
-                    <li key={item.roomId}>
-                      <button
-                        type="button"
-                        onClick={() => { setAllStopsOpen(false); onSelectStop(idx); }}
-                        className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left transition ${current ? "border border-[#10b981]/40 bg-[#10b981]/15" : "hover:bg-white/50"} ${item.optional ? "ml-3.5 w-[calc(100%-0.875rem)]" : ""}`}
-                      >
-                        <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold ${current ? "bg-[#10b981] text-white" : "bg-[#5b238a] text-white"}`}>
-                          {tourStopNumber(idx)}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-[13px] font-semibold text-[#1f1f1f]">{item.title}</span>
-                          {room ? <span className="block truncate text-[11px] text-[#5f6368]">{buildingName(room.building)} · {levelLabel(room.level)}</span> : null}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ol>
-            </div>
-          ) : (
-            <>
-              {photo ? (
-                <figure className="relative">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={photo.src} alt={photo.alt} className="h-32 w-full rounded-xl bg-black/5 object-cover md:h-36" />
-                  {/* The license needs the credit; it sits behind a small info button instead of a caption. */}
-                  <a
-                    href={photo.href}
-                    target="_blank"
-                    rel="noreferrer"
-                    aria-label={`Photo by ${photo.credit}, ${photo.license}`}
-                    title={`Photo: ${photo.credit} (${photo.license})`}
-                    className="absolute right-1.5 bottom-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/45 text-[11px] font-bold text-white backdrop-blur-sm hover:bg-black/60"
-                  >
-                    i
-                  </a>
-                </figure>
-              ) : null}
-
-              <div>
-                <p className="text-[11px] font-bold tracking-wider text-[#5b238a] uppercase">{stopLabel}</p>
-                <h3 className="text-xl leading-6 font-bold text-[#1f1f1f]">{stop.title}</h3>
-                {tourRoom ? <p className="mt-0.5 text-xs font-medium text-[#5f6368]">{buildingName(tourRoom.building)} · {levelLabel(tourRoom.level)}</p> : null}
-              </div>
-
-              <p className="text-[14px] leading-[1.55] text-[#2f3337]">{stop.body}</p>
-
-              {stop.fact ? (
-                <button type="button" aria-expanded={factOpen} onClick={() => setFactOpen(!factOpen)} className="block w-full rounded-xl bg-[#5b238a]/10 px-3.5 py-2.5 text-left transition hover:bg-[#5b238a]/15">
-                  <span className="block text-[10px] font-bold tracking-wider text-[#5b238a] uppercase">Did you know?</span>
-                  <span className={`mt-0.5 block text-[13px] leading-5 ${factOpen ? "text-[#1f1f1f]" : "font-semibold text-[#4b1d72]"}`}>{factOpen ? stop.fact : "Tap to find out"}</span>
-                </button>
-              ) : null}
-
-              {detour ? (
-                <button
-                  type="button"
-                  onClick={() => onWalkTo(detourIndex)}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-[#5b238a]/20 px-3.5 py-2.5 text-left transition hover:bg-[#5b238a]/8"
-                >
-                  <span className="min-w-0">
-                    <span className="block text-[10px] font-bold tracking-wider text-[#5b238a] uppercase">Optional detour</span>
-                    <span className="block truncate text-[13px] font-semibold text-[#1f1f1f]">{detour.title}</span>
-                  </span>
-                  <span className="shrink-0 text-xs font-semibold text-[#5b238a]">Walk there →</span>
-                </button>
-              ) : null}
-
-              <div className="flex flex-wrap gap-1.5">
-                {stepFreeChip}
-                {approvedPano ? (
-                  <button type="button" onClick={() => onPanorama(stop.roomId, stop.title)} className={`rounded-full px-2.5 py-1 text-[11px] font-semibold text-[#5b238a] ${pillButton}`}>View 360°</button>
-                ) : pano ? (
-                  <a href={pano.viewerUrl} target="_blank" rel="noreferrer" className={`rounded-full px-2.5 py-1 text-[11px] font-semibold text-[#5b238a] ${pillButton}`}>View 360°</a>
-                ) : null}
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      <div className={`flex shrink-0 gap-2 px-4 py-2.5 ${minimized ? "" : "border-t border-black/10"}`}>
-        <button
-          type="button"
-          onClick={() => (stop.optional ? onSelectStop(parentIndex) : prevMainIndex >= 0 ? onSelectStop(prevMainIndex) : onOverview())}
-          className={ghostButton}
-        >
-          {stop.optional || prevMainIndex >= 0 ? "Back" : "Overview"}
+      <header className="flex shrink-0 items-center gap-1 px-3 pb-1 md:pt-3">
+        <button type="button" onClick={onOverview} className="flex h-10 shrink-0 items-center gap-1 rounded-full pr-2 text-sm font-semibold text-[#5b238a] hover:bg-[#5b238a]/5">
+          <Glyph size={17}><path d="m15 5-7 7 7 7" /></Glyph>All stops
         </button>
+        <span className="min-w-0 flex-1 truncate text-center text-xs font-semibold text-[#595060]">{minimized ? stop.title : stopLabel}</span>
+        <button type="button" aria-expanded={!minimized} aria-label={minimized ? "Expand tour card" : "Minimize tour card"}
+          onClick={() => setMinimized(!minimized)} className={`${iconButton} hidden md:flex`}>
+          <Glyph size={16}><path d={minimized ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"} /></Glyph>
+        </button>
+        {closeButton}
+      </header>
+      <div key={stop.roomId} className={`tour-enter min-h-0 flex-1 overflow-y-auto px-4 pb-4 md:px-5 ${minimized ? "md:hidden" : ""}`}>
+        <div aria-live="polite" className="mb-3">
+          <h2 className="text-[22px] leading-7 font-bold tracking-tight">{stop.title}</h2>
+          <p className="mt-0.5 text-[13px] font-medium text-[#5b5262]">{location}{code}</p>
+        </div>
+        {photo ? (
+          <figure className="relative mb-3">
+            <button type="button" className="group relative block w-full overflow-hidden rounded-[14px]" aria-label={`Enlarge photo of ${stop.title}`} onClick={() => photoDialog.current?.showModal()}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={photo.src} alt={photo.alt} className="h-[clamp(100px,15dvh,160px)] w-full bg-black/5 object-cover md:h-[clamp(140px,21dvh,210px)]" />
+              <span className="absolute top-2 right-2 flex size-8 items-center justify-center rounded-full bg-black/55 text-white group-hover:bg-black/70"><Glyph size={16}><path d="M4 10V4h6M14 4h6v6m0 4v6h-6M10 20H4v-6" /></Glyph></span>
+            </button>
+            <a href={photo.href} target="_blank" rel="noreferrer" className="absolute bottom-1.5 left-2 rounded-md bg-black/65 px-2 py-1 text-[10px] font-medium text-white hover:underline">
+              {photo.credit}{photo.license && ` · ${photo.license}`}
+            </a>
+            <dialog ref={photoDialog} aria-label={stop.title} className="photo-dialog m-auto max-h-[92dvh] max-w-[94vw] overflow-hidden rounded-2xl bg-[#17131a] text-white" onClick={event => { if (event.target === event.currentTarget) photoDialog.current?.close(); }}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={photo.src} alt={photo.alt} className="max-h-[76dvh] max-w-[94vw] object-contain" />
+              <button type="button" aria-label="Close photo" onClick={() => photoDialog.current?.close()} className="absolute top-2 right-2 flex size-11 items-center justify-center rounded-full bg-black/70"><Glyph><path d="m6 6 12 12M6 18 18 6" /></Glyph></button>
+              <p className="px-4 py-3 text-sm">{photo.alt} · <a href={photo.href} target="_blank" rel="noreferrer" className="underline">{photo.credit}{photo.license && ` · ${photo.license}`}</a></p>
+            </dialog>
+          </figure>
+        ) : null}
+        <p className="text-sm leading-[1.55] text-[#382f40]">{stop.body}</p>
+        {detour ? (
+          <button type="button" onClick={() => onWalkTo(detourIndex)} className="mt-3 flex w-full items-center justify-between rounded-xl bg-[#f0e9f6] px-3 py-2 text-left text-sm font-semibold text-[#512078] hover:bg-[#e7daf2]">
+            <span><span className="block text-xs font-medium">Optional detour</span>{detour.title}</span>{arrow}
+          </button>
+        ) : null}
+        {stop.fact ? (
+          <div className="mt-2">
+            <button type="button" aria-expanded={factOpen} onClick={() => setFactOpen(!factOpen)} className="flex min-h-10 w-full items-center justify-between text-left text-sm font-semibold text-[#5b238a]">
+              Did you know?<Glyph size={17}><path d={factOpen ? "M5 12h14" : "M5 12h14M12 5v14"} /></Glyph>
+            </button>
+            {factOpen ? <p className="tour-enter mb-3 text-[13px] leading-5 text-[#524859]">{stop.fact}</p> : null}
+          </div>
+        ) : null}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {stepFreeChip}
+          {approvedPano ? (
+            <button type="button" onClick={() => onPanorama(stop.roomId, stop.title)} className={ghostButton}>View 360°</button>
+          ) : pano ? (
+            <a href={pano.viewerUrl} target="_blank" rel="noreferrer" className={ghostButton}>View 360°</a>
+          ) : null}
+        </div>
+        <div className="mt-4 border-t border-black/10 pt-3">
+          <p className="mb-2 text-xs font-semibold text-[#5b5262]">Your passport · {count} of {MAIN_TOUR_STOPS.length} stamps</p>
+          <Passport stamps={stamps} fresh={freshStamp} current={stop.optional ? null : stop.roomId} />
+        </div>
+      </div>
+      <div className={footer}>
+        {prevMainIndex >= 0 ? (
+          <button type="button" aria-label="Previous stop" title="Previous stop" onClick={() => onSelectStop(stop.optional ? parentIndex : prevMainIndex)} className={`${iconButton} min-h-11 min-w-11 bg-[#efe8f6]`}>
+            <Glyph size={18}><path d="m11 5-7 7 7 7M4 12h16" /></Glyph>
+          </button>
+        ) : null}
         {nextStop ? (
           <button type="button" onClick={() => onWalkTo(nextMainIndex)} className={primaryButton}>
-            Walk to {nextStop.title}
+            Walk to {nextStop.title} {arrow}
           </button>
         ) : (
-          <button type="button" onClick={() => setFinished(true)} className="h-10 flex-[2] rounded-full bg-[#10b981] text-sm font-semibold text-white transition hover:bg-[#059669]">
-            Finish the tour
-          </button>
+          <button type="button" onClick={() => setFinished(true)} className={primaryButton}>Finish the tour {arrow}</button>
         )}
       </div>
     </>

@@ -14,8 +14,8 @@ export type TourStop = {
   icon: TourIcon;
   /** Detours are reached from the previous stop's card, and Next skips them. */
   optional?: boolean;
-  /** Served from public/tour; credit links to the Commons file page, which carries the license. */
-  photo?: { src: string; alt: string; credit: string; license: string; href: string };
+  /** Served from public/tour; keep the original source and any required license with the photo. */
+  photo?: { src: string; alt: string; credit: string; license?: string; href: string };
 };
 
 const SKYBRIDGE = "Skybridge (West–East, Level 3)";
@@ -37,28 +37,30 @@ export const TOUR_STOPS: TourStop[] = [
     title: "West Building lobby",
     icon: "door",
     photo: { src: "/tour/west-lobby.jpg", alt: "West Building entrance on Lexington Avenue with the Hunter College sign", credit: "Kenneth C. Zirkel", license: "CC BY-SA 4.0", href: "https://commons.wikimedia.org/wiki/File:Hunter_College_West,_NYC.jpg" },
-    body: "Welcome to Hunter. Most days start right here, at 68th Street and Lexington Avenue. The 6 train lets you out across the street, under the East Building. Tap your OneCard at the turnstiles to come in. If your card isn't set up yet, the OneCard office is two floors up in West 203.",
+    body: "Start at 68th and Lexington. Tap your OneCard at the turnstiles, then look for the escalators to the third floor. Need a card? The OneCard office is in West 203.",
     fact: "Hunter opened in 1870 as the Normal College, a school that trained women to teach. It took the name of its first president, Thomas Hunter, in 1914.",
   },
   {
     roomId: "W304",
     title: "Hungry Hawk Café",
     icon: "cup",
-    body: "Up the stairs is the old cafeteria, reopened as the Hungry Hawk Café. Grab lunch, heat up something you brought from home, or just take a seat between classes. If money is tight, the Purple Apron Food Pantry downstairs in West B103 has free groceries for students.",
+    photo: { src: "/tour/cafe.webp", alt: "Hungry Hawk Café counters and the yellow hawk mural", credit: "Hunter College", href: "https://www.hunter.cuny.edu/environment/hunter-green/initiatives/sustainable-nutrition/" },
+    body: "Look for the yellow hawk mural on the third floor. Grab lunch, heat up food from home or take a seat between classes.",
   },
   {
     roomId: SKYBRIDGE,
     title: "Third-floor skybridge",
     icon: "bridge",
     photo: { src: "/tour/skybridge.jpg", alt: "Skybridges over Lexington Avenue linking the West and East Buildings", credit: "ajay_suresh", license: "CC BY 4.0", href: "https://commons.wikimedia.org/wiki/File:Hunter_College_(55505754641).jpg" },
-    body: "This is the glass bridge you'll use most. It carries you over Lexington Avenue to the East Building without going outside. The third-floor bridges tie West, East and North together, so on a rainy day you can cross most of campus and stay dry.",
-    fact: "The 68th Street station of the 6 train has its entrance tucked right under the East Building, below where you're standing.",
+    body: "Cross Lexington Avenue indoors to reach East. The third-floor bridges also connect to North, so you can stay inside on rainy days.",
+    fact: "The 6 train has entrances on both sides of Lexington Avenue, including one by the West Building plaza.",
   },
   {
     roomId: "Cooperman Library Welcome Desk",
     title: "Cooperman Library",
     icon: "book",
-    body: "Across the bridge is the Leon and Toby Cooperman Library. It fills nine floors of the East Building, and this third-floor door is the main way in. The Welcome Desk can book you a study room, lend you a laptop or iPad, or find your course reserves.",
+    photo: { src: "/tour/library.webp", alt: "Hunter students studying together in the library", credit: "Hunter College", href: "https://www.hunter.cuny.edu/students/academic-planning/transfer-student-success-center/" },
+    body: "Enter the library from the third-floor bridge. Ask at the Welcome Desk about study rooms, laptop loans and course reserves.",
     fact: "Floor 2 holds the Archives and Special Collections, where the college keeps its own history.",
   },
   {
@@ -66,21 +68,22 @@ export const TOUR_STOPS: TourStop[] = [
     title: "Learning centers on 7",
     icon: "pencil",
     optional: true,
-    body: "Up on 7 is the Silverstein Student Success Center. Writing, math and science tutoring all live here. Come before your first paper is due, not the night before.",
+    photo: { src: "/tour/learning.webp", alt: "Students at the Dolciani Math Learning Center", credit: "Hunter College", href: "https://www.hunter.cuny.edu/dolciani-math-learning-center/" },
+    body: "The seventh floor brings writing, math and science tutoring together. Bring a draft or a problem you want to work through.",
   },
   {
     roomId: "N217",
     title: "One Stop",
     icon: "id",
     photo: { src: "/tour/north-building.jpg", alt: "North Building entrance on 69th Street", credit: "Kenneth C. Zirkel", license: "CC BY 4.0", href: "https://commons.wikimedia.org/wiki/File:Hunter_College_North_Building.jpg" },
-    body: "Back across the bridges, in the North Building, is One Stop. Registration holds, transcripts, enrollment questions: this is the office that sorts them out. Bring your Hunter ID when you come.",
+    body: "Bring your Hunter ID to North 217 for help with registration holds, transcripts or enrollment questions.",
   },
   {
     roomId: "TH205",
     title: "Student Union",
     icon: "game",
-    photo: { src: "/tour/thomas-hunter-hall.jpg", alt: "Gothic facade of Thomas Hunter Hall", credit: "Beyond My Ken", license: "CC BY-SA 4.0", href: "https://commons.wikimedia.org/wiki/File:Thomas_Hunter_Hall_Hunter_College_CUNY_from_south.jpg" },
-    body: "Last stop, and the fun one. The second floor of Thomas Hunter Hall is the Student Union, with club offices, lounges and Student Government. This is the game room, with gaming stations, ping pong and foosball. Come find your people here.",
+    photo: { src: "/tour/union.webp", alt: "Hunter students playing foosball in the game room", credit: "Hunter College", href: "https://www.hunter.cuny.edu/students/academic-planning/transfer-student-success-center/" },
+    body: "Find club offices and lounges on the second floor of Thomas Hunter Hall. The game room has ping pong, foosball and gaming stations.",
     fact: "Students paid for half of this game room. Student Government and the Hunter College Foundation split its $1 million cost when the Union opened in 2019.",
   },
 ];

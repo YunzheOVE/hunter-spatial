@@ -8,6 +8,42 @@
   --accent: #5b238a;
 }
 
+#map-controls:has(.route-planner), .route-summary.smoked-glass {
+  border-radius: 25px;
+  background: rgb(255 255 255 / 95%);
+  box-shadow: inset 0 1px 0 white, 0 5px 12px #2415350b, 0 16px 44px #24153526;
+}
+.route-planner button, .route-summary button {
+  transition: scale 150ms ease-out, background-color 160ms, box-shadow 180ms;
+}
+.route-summary button:enabled:active { scale: .95; }
+.route-summary button[aria-label] { border: none; background: #f0ecf5; color: #552684; }
+.route-summary button[aria-label="Next step"], .route-planner .route-primary {
+  background: linear-gradient(160deg, #7937ab, #532187);
+  color: white;
+  box-shadow: inset 0 1px 0 #ffffff47, 0 4px 10px #50227f29;
+}
+.route-instruction {
+  border-radius: 25px;
+  background: linear-gradient(120deg, #351953f5, #592788f5);
+  box-shadow: inset 0 1px 0 #ffffff38, 0 12px 32px #25103738;
+}
+.route-instruction > div { background: transparent; }
+.route-instruction > div > span { border-radius: 19px; }
+.route-instruction > p { background: rgb(25 8 45 / 28%); }
+@media (max-width: 767px) {
+  #map-controls:has(.route-planner) { border-radius: 26px 26px 0 0; }
+  .route-summary.smoked-glass {
+    inset: auto 10px max(10px, env(safe-area-inset-bottom));
+    padding: 12px 16px 16px;
+    gap: 10px;
+  }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  #map-controls ~ .route-summary.smoked-glass { width: calc(100% - 422px); flex-direction: column; align-items: stretch; gap: 10px; }
+  #map-controls ~ .route-instruction { width: calc(100% - 422px); }
+}
+
 html,
 body,
 #__next {
@@ -25,6 +61,81 @@ body,
   backdrop-filter: blur(24px) saturate(1.4);
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   box-shadow: 0 8px 28px rgb(24 20 36 / 0.14), inset 0 1px 0 rgb(255 255 255 / 0.9);
+}
+
+/* Track the pointer directly, then settle both the sheet and map controls together. */
+.campus-app {
+  --sheet-h: var(--drag-h, min(var(--rest-h), 100dvh - 64px));
+  --settle: 240ms cubic-bezier(.2,.85,.3,1);
+}
+
+#map-controls {
+  scrollbar-width: thin;
+  scrollbar-color: #afa4bd transparent;
+}
+
+#map-controls .overflow-y-auto {
+  overscroll-behavior-y: contain;
+  scrollbar-width: thin;
+}
+
+.sheet-grip span { transition: background-color 140ms, transform 180ms; }
+.sheet-grip:active span { transform: scaleX(1.2); background-color: #826399; }
+
+.category-strip {
+  scrollbar-width: none;
+  overscroll-behavior-inline: contain;
+  scroll-padding-inline: 1rem;
+}
+@media (min-width: 768px) {
+  .category-strip {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    overflow: visible;
+    margin: -10px;
+    padding: 10px;
+    width: fit-content;
+    max-width: calc(100% - 446px);
+  }
+}
+@media (min-width: 1024px) {
+  .category-strip { max-width: calc(100% - 456px); }
+}
+
+#map-controls[data-tour] {
+  background: rgb(255 255 255 / 96%);
+}
+
+#map-controls button, .category-strip button {
+  transition: background-color 140ms, color 140ms, scale 140ms ease-out;
+}
+#map-controls button:not(.sheet-grip):enabled:active,
+.category-strip button:enabled:active {
+  scale: .975;
+}
+
+.tour-footer { padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.tour-enter { animation: tour-arrive 190ms cubic-bezier(.2,.85,.3,1); }
+@keyframes tour-arrive {
+  from { opacity: .45; transform: translateY(5px); }
+}
+
+@media (max-width: 767px) {
+  /* Tall sheets cover the floating controls. Keep them clear of the top row. */
+  .campus-app[data-tall] .scene-position,
+  .campus-app[data-tall] > nav { visibility: hidden; }
+  .campus-app #map-controls { background-color: rgb(255 255 255 / 96%); }
+  .scene-position { max-width: calc(100vw - 24px); }
+  .scene-position:has([aria-expanded="true"]) { overflow-x: auto; scrollbar-width: none; }
+  .campus-app > nav:has(> button[aria-expanded="false"]) { z-index: 19; }
+  .campus-app:has(#map-controls[data-tour]) .maplibregl-ctrl-bottom-right {
+    left: 0;
+    max-width: calc(100% - 10px);
+  }
+  .campus-app:not([data-dragging]) #map-controls { transition: height var(--settle); }
+  .campus-app:not([data-dragging]) .scene-position { transition: bottom var(--settle); }
+  .campus-app[data-dragging] .scene-position { transition: none; }
+  #map-controls .sheet-grip:focus-visible { outline-offset: -4px; }
 }
 
 /* Map controls match the floating cards; phones pinch-zoom and keep the bottom sheet clear. */
@@ -51,15 +162,16 @@ body,
 
   /* Attribution must stay visible, so lift it above the sheet into the top-left. */
   .maplibregl-ctrl-bottom-right {
-    top: 60px;
+    top: 0;
     bottom: auto;
     right: auto;
-    left: 0;
-    max-width: calc(100% - 80px);
+    left: 55px;
+    max-width: calc(100% - 154px);
   }
 
   .maplibregl-ctrl-attrib {
     font-size: 10px;
+    line-height: 13px;
   }
 }
 
@@ -77,7 +189,7 @@ body,
 button,
 input,
 select {
-  font: inherit;
+  font-family: inherit;
 }
 
 button, a, select {
