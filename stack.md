@@ -22,7 +22,7 @@ This document provides a comprehensive, structured reference of all technologies
 * **SQLite:** Stores users and panorama submissions, including location ID, image path, coverage settings, status, and review time. Image bytes are separate files under gitignored `local-data/uploads/`.
 * **Pannellum:** Displays full or partial equirectangular images in a closable modal. The modal retrieves the latest approved panorama at runtime; it does not reset map state.
 * **Accounts and submissions:** Simple sign-up/sign-in/sign-out with salted scrypt hashes and SQLite-backed cookie sessions (no JWT). User uploads retain their original bytes and start pending; unpublished images require the uploader or reviewer session.
-* **Current progression:** Viewer, storage, accounts, and submissions are implemented. Review UI and runtime map badges/filtering are subsequent phases. See [database/README.md](database/README.md).
+* **Review and publication:** Each account can submit two panoramas per New York calendar day. Reviewers can preview, approve or reject submissions in the app. Room cards fetch the latest approval at runtime and fall back to existing media. Dynamic search badges and filtering remain planned. See [database/README.md](database/README.md).
 
 ### TypeScript 5
 * **What it is:** A statically typed superset of JavaScript.

@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A 3D campus map and indoor directions for CUNY Hunter College.</strong><br />
-  Search for rooms, switch floors, and find your way around the 68th Street campus.
+  Find rooms, get directions and help others recognize campus spaces by sharing 360° photos.
 </p>
 
 <p align="center">
@@ -36,6 +36,10 @@
 | :---: | :---: |
 | ![Hunter's 3D campus in warm evening light beside Central Park's autumn colors](.github/readme/explore-autumn.jpg) | ![Hunter's 3D campus on a winter night with string lights along the rooflines and lit trees down Park Avenue](.github/readme/explore-winter-lights.jpg) |
 
+## Contribute a 360° photo
+
+In the local demo, choose **Add 360°** on a room card. Sign up with an `@login.cuny.edu` address or sign in, then submit a panorama for review. Once a reviewer approves it, anyone can view it on the map without signing in. No developer needs to add files or redeploy the app.
+
 ## Quick start
 
 Requires Node.js 22.13 or newer.
@@ -46,10 +50,11 @@ npm run dev
 ```
 
 Open [localhost:3000](http://localhost:3000). Run tests with `npm test`.
-For optional setup, see [360° photos](database/README.md) and [rebuilding map data](data/SOURCE.md).
+
+For optional setup, see [photo uploads](database/README.md), the [demo reviewer](database/README.md#reviewer-demo-account) and [rebuilding map data](data/SOURCE.md).
 
 ## How it works
 
-![System diagram showing how prepared floor plans power the 3D map and indoor routing in the browser, and how a separate server delivers approved 360° photos on request.](docs/system-architecture.svg)
+![Prepared floor plans power the 3D map and indoor routing. The server validates signed-in users’ uploads, stores them for review and serves approved panoramas to the public.](docs/system-architecture.svg)
 
 [Tech stack](stack.md) · [Routing flowchart](stack.md#route-request-flow) · [Project plan](plan.md)

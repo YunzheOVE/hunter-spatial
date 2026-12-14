@@ -3,7 +3,7 @@
 Build directly into Hunter Spatial, validating each phase before continuing.
 
 This document records the design and progression of the user-submitted panorama
-system. Phases 1–3 are implemented; Phases 4–5 are planned. See
+system. Phases 1–4 are implemented. Phase 5 is in progress. See
 [database/README.md](../database/README.md) for setup, endpoints, and demo credentials.
 
 ## Phase 1 — Panorama modal (implemented)
@@ -106,7 +106,7 @@ Earlier approvals remain stored. Pending and rejected submissions cannot displac
 
 **Checkpoint:** The modal retrieves the seeded approved image from SQLite and backend image delivery. A location without approval shows an empty state, and data survives restarting the server.
 
-## Phase 3 — Login and Upload tab (implemented)
+## Phase 3 — Login and contributions (implemented)
 
 - Add simple sign-up, sign-in, and sign-out. New accounts always receive the uploader role.
 - Require the exact `@login.cuny.edu` domain for both account types, ignoring capitalization. Validate it on the frontend and backend. Check format only; do not claim to verify email ownership or authenticate through CUNY.
@@ -123,6 +123,7 @@ Earlier approvals remain stored. Pending and rejected submissions cannot displac
 - Support full or partial viewing settings and preview before submission.
 - Display concise upload guidelines beside the file picker. Check format/size, browser decoding, the 64-megapixel limit, selected location, and coverage before submission. Require an exact 2:1 image for full-sphere coverage (360° × 180°), including when selected through custom settings; allow other proportions for partial panoramas. Repeat technical validation on the backend. Leave image quality, actual coverage, location accuracy, and privacy to reviewers.
 - Save pending records using the authenticated uploader. Clean up the image if database insertion fails.
+- Limit submissions to two per account per day, resetting at midnight New York time.
 - Add **My submissions** and restrict unpublished images to their uploader and reviewers.
 
 **Checkpoint:** Users can submit persistent pending images associated with existing locations.
@@ -134,16 +135,15 @@ Earlier approvals remain stored. Pending and rejected submissions cannot displac
 - Derive reviewer identity from the session and record decision time on the server.
 - Update only pending submissions, recording `approved` or `rejected`, reviewer ID, and UTC review time. Require exactly one updated row so a decision cannot be repeated. No rejection explanation is collected in this MVP.
 - Retain submission history and files.
-- Show **Review submissions** inside the Upload tab only for reviewers, keeping uploads and My submissions available. List oldest pending submissions first with uploader, location/building/floor, date, and coverage; include preview, Approve, Reject, and manual Refresh controls.
+- Show **Review submissions** in the contribution panel only for reviewers, keeping uploads and My submissions available. List oldest pending submissions first with uploader, location/building/floor, date, and coverage; include preview, Approve, Reject, and manual Refresh controls.
 - Protect `GET /api/reviews` and `POST /api/reviews/[id]` using the session's database role. Decision bodies contain `{ decision: "approved" | "rejected" }`; missing records return 404 and previously reviewed records return 409, refreshing the queue.
 
 **Checkpoint:** Approval publishes an image; rejection preserves the previous displayed image. Unauthorized or repeated decisions fail.
 
-## Phase 5 — Complete map integration (planned)
+## Phase 5 — Complete map integration (in progress)
 
-- Replace hardcoded panorama lookups with approved-image data.
-- Update room cards, 360° badges, and the panorama filter.
-- Open approved images in the modal and remove temporary example integration.
+- Implemented: Room cards fetch the latest approved panorama and open it in the viewer. Existing hosted media remains available as a fallback.
+- Remaining: Update 360° badges and the panorama filter to reflect approvals.
 - Add loading/error states and update documentation.
 
 **Checkpoint:** Upload → review → view from map works without rebuilding the frontend.

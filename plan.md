@@ -129,8 +129,8 @@ design, database layout, and five-phase progression of the upload system.
 1. **Phase 1 (implemented):** Pannellum modal from room details, full/partial coverage, close button and Escape. Closing preserves map state.
 2. **Phase 2 (implemented):** SQLite `users` and `panoramas` tables, separate local image storage, approved metadata/image endpoints, and explicit N304 development seed. See [database/README.md](database/README.md).
 3. **Phase 3 (implemented):** Simple sign-up, sign-in, sign-out, and user uploads (details below).
-4. **Phase 4:** Reviewer preview and one-time approval/rejection; latest approval becomes the displayed panorama.
-5. **Phase 5:** Runtime approved-image badges/filter, end-to-end polish, and documentation.
+4. **Phase 4 (implemented):** Reviewer preview and one-time approval/rejection; latest approval becomes the displayed panorama.
+5. **Phase 5 (in progress):** Room cards display approved uploads at runtime. Dynamic badges and filtering remain planned.
 
 Class schedules remain separate future work: parse uploaded `.ics` `LOCATION`
 with `parseRoomId`, highlight the room, and route to its entrance. No CUNYFirst login.
@@ -138,13 +138,13 @@ with `parseRoomId`, highlight the room, and route to its entrance. No CUNYFirst 
 #### Phase 3 — Simple accounts and submissions
 
 - **Accounts:** Name, email, and password sign-up; email/password sign-in; sign-out. Require the exact `@login.cuny.edu` domain for sign-up and sign-in, ignoring capitalization. Every public sign-up is an uploader; permissions come from the stored role. No JWT, SSO, email ownership verification, password reset, or reviewer self-registration in this local MVP.
-- **Precreated reviewer:** `npm run db:seed` creates `reviewer@login.cuny.edu` with initial demo password `ReviewerDemo2026!`, documented in [database/README.md](database/README.md#reviewer-demo-account) and linked from the main README. Reserve that address from sign-up. Create the account if absent; repeated setup preserves its password. Report a conflict if the reserved address belongs to an uploader. Both roles use the same sign-in form; approval controls remain Phase 4. No legacy account conversion or migration support.
+- **Precreated reviewer:** `npm run db:seed` creates `reviewer@login.cuny.edu` with initial demo password `ReviewerDemo2026!`, documented in [database/README.md](database/README.md#reviewer-demo-account) and linked from the main README. Reserve that address from sign-up. Create the account if absent; repeated setup preserves its password. Report a conflict if the reserved address belongs to an uploader. Both roles use the same sign-in form. Only reviewers see the review queue. No legacy account conversion or migration support.
 - **Password storage:** One-way salted scrypt hashes using Node's built-in crypto module. Never store plaintext or reversible passwords.
 - **Input limits:** Name required, maximum 50 characters; email required, maximum 100 characters; password 8–100 characters. Enforce on both frontend and backend.
 - **Sessions:** A random opaque session ID in an HTTP-only, SameSite=Lax cookie; its hash, user ID, and 24-hour expiry live in a SQLite `sessions` table. Sign-out deletes the server record and clears the cookie.
-- **Upload tab:** Required searchable location dropdown reusing the existing routing-graph list. Preselect a room when launched from room details. Accept readable, non-animated JPEG/PNG/WebP up to 20 MB and 64 megapixels; preserve original bytes with generated filenames. Support full/partial coverage and a preview modal.
+- **Contribute a 360° photo:** Required searchable location dropdown reusing the existing routing-graph list. Preselect a room when launched from room details. Accept readable, non-animated JPEG/PNG/WebP up to 20 MB and 64 megapixels; preserve original bytes with generated filenames. Support full/partial coverage and a preview modal.
 - **Submission records:** Validate location, image, and coverage on the backend. Use the authenticated user's ID, always start as pending, and remove the saved file if insertion fails. Show My submissions with status and private previews; only the owner and reviewers may access unpublished images.
-- **Checkpoint:** Sign up → select location → preview → submit → see pending status; sign out/in and restart without losing records. Approved-image selection remains unchanged. Reviewer decisions and runtime map badges/filtering remain Phases 4 and 5.
+- **Checkpoint:** Sign up → select location → preview → submit → see pending status; sign out/in and restart without losing records. Enforce two submissions per account per New York calendar day. Approve a pending photo and reopen the room to see it. Rejecting a photo leaves the public view unchanged.
 
 ### Milestone 4: Extended — AI campus concierge
 
@@ -203,5 +203,4 @@ Next.js shell, `parseRoomId` + tests, HAR extract scripts, and an early MapLibre
 
 ## Next concrete step
 
-1. Add reviewer preview and one-time approval/rejection decisions in Phase 4.
-2. Connect runtime panorama badges and filtering in Phase 5.
+Use approved panorama data for search badges and filtering so newly approved photos are discoverable from search as well as room cards.

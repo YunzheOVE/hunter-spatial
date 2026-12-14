@@ -1,4 +1,4 @@
-# Panorama storage — Phases 1–3
+# 360° photos, accounts and review
 
 The viewer is a Pannellum modal inside Hunter Spatial. SQLite holds metadata;
 image bytes live in `local-data/uploads/`. Both are private filesystem storage,
@@ -23,8 +23,7 @@ N304 record only if that fixture does not already exist. It does not approve or
 replace other submissions.
 
 Search **N304**, select it, and click **View in 360°**. The modal labels the seed
-as a development example, **not a verified photo of N304**. Other locations display
-"No panorama available." Close or press Escape to return to the same map state.
+as a development example, **not a verified photo of N304**. Room cards prefer the latest approved upload, then fall back to existing hosted tours or photos. Close or press Escape to return to the same map state.
 
 ## Tables
 
@@ -40,7 +39,7 @@ See `schema.sql` for the exact schema reused from panorama-test:
 Every database connection enables foreign keys. Locations are not duplicated into
 a database table: the keys in `apps/web/public/data/routing-graph.json` are the source
 of truth. Backend lookups validate against that list. Create a regular account
-through **Upload → Sign up**, or use the precreated reviewer described below.
+through **Contribute a 360° photo → Sign up**, or use the precreated reviewer described below.
 The reviewer account owns the seeded example image.
 
 ## Reviewer demo account
@@ -59,12 +58,22 @@ Create the account from the project root:
 npm run db:seed
 ```
 
-Sign in through **Upload → Sign in**, using the same form as regular users.
+Sign in through **Contribute a 360° photo → Sign in**, using the same form as regular users.
 The database stores only a salted scrypt password hash. The address is reserved
 from public registration; setup creates the reviewer if it does not exist. Repeated setup
 preserves an established reviewer's password, including one changed locally.
 Setup reports a conflict rather than promoting an uploader who already has the
-reserved email. Approval controls remain Phase 4.
+reserved email.
+
+### Try both roles locally
+
+After [setup](#setup), use two browser windows to keep the sessions separate.
+
+1. Open a room card, choose **Add 360°** and sign up with an `@login.cuny.edu` address. Use a password unique to Hunter Spatial. The app checks the domain only and does not use CUNY single sign-on.
+2. Confirm the room, select a panorama and choose full or partial coverage. Check **Preview panorama** for image quality and privacy, then choose **Submit for review**.
+3. In a private window, open the same local map. Choose **Contribute a 360° photo** from the menu and sign in with the demo reviewer account above.
+4. Under **Review submissions**, preview the photo and choose **Approve** or **Reject**.
+5. In the first window, refresh **My submissions** to see the decision. Reopen the room card to see an approved photo under **View in 360°**. Rejection leaves the existing public view unchanged.
 
 ## Simple accounts and uploads
 
@@ -83,7 +92,7 @@ Secure on HTTPS and work on HTTP for the local demo. Sign-out deletes the sessio
 and clears the cookie; expired sessions cannot authorize requests. No email
 verification or password reset is implemented in this MVP.
 
-The Upload tab has a required location dropdown using the existing campus list,
+The contribution panel has a required location dropdown using the existing campus list,
 with a search field to narrow its choices. Opening it from room details preselects
 that location. Choose a JPEG, PNG, or WebP up to 20 MB and 64 megapixels, select
 full spherical or partial coverage, optionally preview, then submit for review.
@@ -102,7 +111,8 @@ that a picture is a panorama or assess its location, quality, or privacy.
 
 Every submission starts pending with its uploader derived from the session.
 My submissions shows the current user's history and statuses, with private image
-previews. No review decisions are available until Phase 4. Public map viewers
+previews. Each account can submit two images per New York calendar day.
+Pending, approved and rejected submissions all count until midnight. Public map viewers
 continue to use only approved images, so a pending upload cannot replace the
 development seed or any previous approval.
 
@@ -115,8 +125,11 @@ development seed or any previous approval.
 - `POST /api/auth/sign-out`: deletes the current session and clears its cookie.
 - `GET /api/auth/session`: `{user}` with ID/name/email/role, or `{user: null}`.
 - `POST /api/submissions`: authenticated multipart upload with `image`, `locationId`,
-  `haov`, `vaov`, and `vOffset`; returns `{submission}` with status 201.
-- `GET /api/submissions`: authenticated `{submissions: [...]}` for the current user.
+  `haov`, `vaov`, and `vOffset`; returns `{submission, quota}` with status 201.
+- `GET /api/submissions`: authenticated `{submissions: [...], quota}` for the current user.
+
+Both submission responses include `quota` with `limit`, `remaining` and `resetsAt` (an ISO timestamp).
+When the allowance is exhausted, POST returns 429 with `{error, quota}` and a `Retry-After` header.
 
 Account endpoints return `{user}` and never return hashes. Submission metadata
 includes location, status, timestamps, coverage, and image URL, never filesystem
@@ -134,7 +147,7 @@ requests. All account and submission responses are uncached.
   and 409 for an existing decision. Missing sessions return 401; uploaders receive
   403. Responses are uncached and decisions use the same-origin check.
 
-The Upload tab shows reviewers a queue with previews, Approve/Reject, and manual
+Reviewers see **Review submissions** in the contribution panel with previews, Approve/Reject, and manual
 Refresh. Files and history are retained; decisions cannot be undone in this MVP.
 
 ## Read endpoints
@@ -159,6 +172,5 @@ a static export or a serverless storage setup. Stop the server and copy the whol
 
 The committed `fixtures/example.webp` is copied from panorama-test's existing
 example for reproducible local setup; it is not campus location evidence.
-Reviewer decisions are implemented; runtime panorama badges/filtering remain a subsequent phase.
-The existing static media catalog remains unchanged until the final map integration
-phase. This local MVP has no registration email service or production hosting setup.
+Room cards fetch approved photos at runtime. Search badges and filtering do not yet reflect new approvals.
+ This local MVP has no registration email service or production hosting setup.
