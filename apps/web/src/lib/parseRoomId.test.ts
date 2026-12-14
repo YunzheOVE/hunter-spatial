@@ -2,6 +2,13 @@ import { describe, expect, it } from "vitest";
 import { canonicalRoomId, parseRoomId } from "./parseRoomId";
 
 describe("parseRoomId", () => {
+  it("keeps West basement and upper-floor codes distinct", () => {
+    const basement = parseRoomId("HW-WB311");
+    expect(basement.floor).toBe(-3);
+    expect(canonicalRoomId(basement)).toBe("WB311");
+    expect(parseRoomId("W311").floor).toBe(3);
+  });
+
   it("parses four-digit North rooms as floor then room", () => {
     expect(parseRoomId("N1516")).toEqual({
       id: "N1516",

@@ -5,7 +5,7 @@ import { RoomCard } from "./RoomCard";
 import { BuildingCard, type CampusEntrance } from "./BuildingCard";
 import { PanoramaModal } from "./PanoramaModal";
 import { ClassCountdown } from "./ClassCountdown";
-import { TourPanel } from "./TourPanel";
+import { TourPanel, type TourWalkProgress } from "./TourPanel";
 import { UploadPanel } from "./UploadPanel";
 import { LevelControl } from "./LevelControl";
 import { Glyph, WayfindingIcon, type WayfindingIconName } from "./WayfindingIcon";
@@ -13,6 +13,8 @@ import { ROOM_MEDIA } from "@/lib/roomMedia";
 import type { SessionUser } from "@/lib/uploads";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import {
+  campusLevelCode,
+  campusLevelName as levelName,
   campusLevelsForSelection,
   CAMPUS_TOP_FLOORS,
   type CampusBuildingId,
@@ -27,6 +29,7 @@ import {
   type RouteResult,
   type RoutingGraphData,
 } from "@/lib/pathfinding";
+import { SHEET_MIN, sheetSize } from "@/lib/sheet";
 import { MAIN_TOUR_STOPS, TOUR_STOPS, tourGraph, tourOverlayGeoJSON, tourStopMeta } from "@/lib/tour";
 
 const MapView = dynamic(() => import("./MapView").then((module) => module.MapView), { ssr: false });
@@ -68,10 +71,8 @@ const ICONS = {
 
 // White smoked glass: translucent surface lets the 3D campus diffuse cleanly behind every floating card.
 const card = "smoked-glass";
-// Handle (24px) + search row (48px) + border = the minimized sheet.
-const SHEET_MIN = 74;
 const SHEET_STORAGE_KEY = "hunter-spatial:sheet-height";
-const clampSheet = (height: number) => Math.round(Math.max(SHEET_MIN, Math.min(height, window.innerHeight - 64)));
+const clampSheet = (height: number) => sheetSize(height, window.innerHeight);
 const iconButton = "flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-[#5f6368] transition hover:bg-black/5";
 const chipClass = "flex h-9 shrink-0 items-center gap-1.5 rounded-full pr-3.5 pl-2.5 text-[13px] font-medium whitespace-nowrap transition";
 
@@ -79,10 +80,6 @@ type Panel = "results" | "place" | "building" | "directions" | "contribute" | "t
 
 function buildingName(id: string) {
   return BUILDINGS.find((b) => b.id === id)?.name ?? `${id} Building`;
-}
-
-function levelName(level: number) {
-  return level === 0 ? "Concourse" : `Level ${level}`;
 }
 
 function transitionTime(seconds: number) {
@@ -94,18 +91,41 @@ export function CampusApp() {
   const [menuOpen, setMenuOpen] = useState(false);
   // Phone bottom sheet height in px, dragged by the user and remembered; null = default 46dvh, SHEET_MIN = only the search bar.
   const [sheetHeight, setSheetHeight] = useState<number | null>(null);
-  const [sheetDragging, setSheetDragging] = useState(false);
+  // Tours have their own reading height. A shorter walk leaves more of the map exposed.
+  const [tourHeight, setTourHeight] = useState<number | null>(null);
+  const [walkHeight, setWalkHeight] = useState<number | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const sheetRef = useRef<HTMLElement>(null);
   const sheetDrag = useRef<{ y: number; height: number; moved: boolean } | null>(null);
   const sheetJustDragged = useRef(false);
   const sheetOpenHeight = useRef<number | null>(null);
-  const sheetMinimized = sheetHeight === SHEET_MIN;
+  const [tourWalking, setTourWalking] = useState(false);
+  const touring = panel === "tour";
+  const height = touring ? tourWalking ? walkHeight : tourHeight : sheetHeight;
+  const sheetMinimized = height === SHEET_MIN;
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  useEffect(() => {
+    const syncHeight = () => setViewportHeight(window.innerHeight);
+    syncHeight();
+    window.addEventListener("resize", syncHeight);
+    return () => window.removeEventListener("resize", syncHeight);
+  }, []);
+  const endDrag = () => {
+    sheetDrag.current = null;
+    rootRef.current?.style.removeProperty("--drag-h");
+    rootRef.current?.removeAttribute("data-dragging");
+  };
   const saveSheetHeight = (height: number | null) => {
+    if (touring) {
+      if (tourWalking) setWalkHeight(height);
+      else setTourHeight(height);
+      return;
+    }
     setSheetHeight(height);
     if (height !== SHEET_MIN) sheetOpenHeight.current = height;
     try { localStorage.setItem(SHEET_STORAGE_KEY, height == null ? "" : String(height)); } catch { /* storage blocked: size just isn't remembered */ }
   };
-  const restoreSheet = () => { if (sheetMinimized) saveSheetHeight(sheetOpenHeight.current); };
+  const restoreSheet = () => { if (sheetMinimized) saveSheetHeight(touring ? null : sheetOpenHeight.current); };
   useEffect(() => {
     let stored: string | null = null;
     try { stored = localStorage.getItem(SHEET_STORAGE_KEY); } catch { /* storage blocked */ }
@@ -124,7 +144,10 @@ export function CampusApp() {
   const [entrances, setEntrances] = useState<CampusEntrance[]>([]);
   const [tourIndex, setTourIndex] = useState(0);
   const [tourOverview, setTourOverview] = useState(true);
-  const [tourCameraMode, setTourCameraMode] = useState<"stop" | "route">("stop");
+  // The animated walk to the current stop; the map reports progress and the floor follows the walker.
+
+  const [tourWalkPaused, setTourWalkPaused] = useState(false);
+  const [tourWalkProgress, setTourWalkProgress] = useState<TourWalkProgress>({ leg: 0, legFraction: 0, fraction: 0 });
   const [panoramaRoom, setPanoramaRoom] = useState<{ id: string; title: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -375,7 +398,7 @@ export function CampusApp() {
           const exitVerb =
             prevTransition.type === "elevator" ? "Exit elevator" :
             prevTransition.type === "stairs" ? "Exit stairwell" :
-            prevTransition.type === "bridge" ? "Continue" :
+            prevTransition.type === "escalator" ? "Exit escalator" :
             "Continue";
 
           if (i === legs.length - 1) {
@@ -610,12 +633,14 @@ export function CampusApp() {
     setBuildingId(null);
     setFloor(null);
     setTourOverview(true);
-    setTourCameraMode("stop");
+    setTourHeight(null);
+    setTourWalking(false);
     setPanel("tour");
   }
 
   // Each stop draws the indoor walk from the previous tour stop (or the stop the user is leaving).
-  function goToTourStop(index: number, accessibleOverride?: boolean) {
+  // With `walk`, the map walks the route to the stop first (skipped when the user prefers reduced motion).
+  function goToTourStop(index: number, accessibleOverride?: boolean, walk = false) {
     if (!routingGraph) return;
     const graph = tourGraph(routingGraph);
     const stop = TOUR_STOPS[index];
@@ -632,14 +657,34 @@ export function CampusApp() {
     setPickedBuilding(null);
     setPanel("tour");
     setTourOverview(false);
-    setTourCameraMode("stop");
     setTourIndex(index);
+    if (sheetMinimized) setTourHeight(null);
     setActiveRoute(route);
     setActiveLegIndex(null);
     setShowSteps(false);
     setBuildingId(route ? null : room.building as CampusBuildingId);
-    setFloor(room.level);
+    const walking = walk && Boolean(route?.legs.length) && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    setTourWalking(walking);
+    setWalkHeight(null);
+    setTourWalkPaused(false);
+    setTourWalkProgress({ leg: 0, legFraction: 0, fraction: 0 });
+    setFloor(walking && route ? route.legs[0].level : room.level);
+    setSelectedRoom(walking ? null : stop.roomId);
+  }
+
+  // Skip, or the walker reached the stop: settle on the stop's floor and room.
+  function finishTourWalk() {
+    if (!routingGraph) return;
+    const stop = TOUR_STOPS[tourIndex];
+    setTourWalking(false);
+    setFloor(tourGraph(routingGraph).rooms[stop.roomId].level);
     setSelectedRoom(stop.roomId);
+  }
+
+  function updateTourWalk(progress: TourWalkProgress) {
+    setTourWalkProgress(progress);
+    const level = activeRoute?.legs[progress.leg]?.level;
+    if (level != null) setFloor(level);
   }
 
   function toggleTourAccessible() {
@@ -651,6 +696,9 @@ export function CampusApp() {
   }
 
   function closeTour() {
+    setTourWalking(false);
+    setBuildingId(null);
+    setFloor(null);
     setActiveRoute(null);
     setActiveLegIndex(null);
     setSelectedRoom(null);
@@ -700,7 +748,7 @@ export function CampusApp() {
   const [shownFor, setShownFor] = useState({ panel, selectedRoom });
   if (shownFor.panel !== panel || shownFor.selectedRoom !== selectedRoom) {
     setShownFor({ panel, selectedRoom });
-    if (panel) restoreSheet();
+    if (panel && !touring) restoreSheet();
   }
 
   const categoryChips = (onMap: boolean) => (
@@ -745,7 +793,7 @@ export function CampusApp() {
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-white/15"><Glyph>{ICONS.flag}</Glyph></span>
           <span className="min-w-0 flex-1">
             <span className="block text-[15px] font-semibold">Take the first-week tour</span>
-            <span className="block text-[13px] text-white/80">{MAIN_TOUR_STOPS.length} stops · about 15 min · indoor route</span>
+            <span className="block text-[13px] text-white/80">{MAIN_TOUR_STOPS.length} stops · Indoor route</span>
           </span>
           <Glyph>{ICONS.next}</Glyph>
         </button>
@@ -811,8 +859,8 @@ export function CampusApp() {
               calculateRoute();
             }
           }}
-          placeholder={isOrigin ? "Choose a start room (e.g. W305)" : "Choose a destination (e.g. E303)"}
-          className="h-11 w-full rounded-[10px] bg-black/5 pr-9 pl-3.5 text-[15px] font-medium text-[#1f1f1f] outline-none placeholder:font-normal placeholder:text-[#5f6368] focus:ring-2 focus:ring-[#5b238a]/30"
+          placeholder={isOrigin ? "Start room" : "Destination"}
+          className="h-11 w-full rounded-[15px] bg-[#eee9f4]/75 pr-9 pl-3.5 text-[15px] font-medium text-[#1f1f1f] outline-none placeholder:font-normal placeholder:text-[#5f6368] focus:ring-2 focus:ring-[#5b238a]/30"
         />
         {value ? (
           <button type="button" aria-label={isOrigin ? "Clear start room" : "Clear destination"} onClick={() => { setValue(""); setActiveRoute(null); }} className="absolute top-1/2 right-1 flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-full text-[#5f6368] hover:bg-black/10">
@@ -839,7 +887,7 @@ export function CampusApp() {
                   {sug.name && sug.name !== sug.id ? <span className="ml-1.5 text-[13px] text-[#5f6368]">{sug.name}</span> : null}
                 </span>
                 <span className="shrink-0 rounded bg-[#f1eaf7] px-1.5 py-0.5 text-[11px] font-semibold text-[#5b238a]">
-                  {sug.building} · L{sug.level === 0 ? "C" : sug.level}
+                  {sug.building} · {campusLevelCode(sug.level)}
                 </span>
               </button>
             ))}
@@ -864,7 +912,7 @@ export function CampusApp() {
   );
 
   const directionsPanel = (
-    <section aria-label="Directions">
+    <section aria-label="Directions" className="route-planner">
       <div className="flex items-center justify-between pt-2 pr-2 pl-4">
         <div role="group" aria-label="Route type" className="flex rounded-full bg-black/5 p-[3px]">
           {routeTypeButton(false)}
@@ -874,7 +922,7 @@ export function CampusApp() {
       </div>
       <div className="flex items-center gap-3 py-4 pr-2 pl-5">
         <div aria-hidden="true" className="flex w-5 flex-col items-center gap-1">
-          <span className="h-3.5 w-3.5 rounded-full border-[3px] border-[#1f1f1f]" />
+          <span className="size-3 rounded-[5px] bg-[#137c66] shadow-[0_0_0_4px_#137c661c]" />
           <span className="h-6 w-0.5 bg-[repeating-linear-gradient(#9aa0a6_0_3px,transparent_3px_6px)]" />
           <span className="text-[#5b238a]"><Glyph size={18}>{ICONS.pin}</Glyph></span>
         </div>
@@ -886,7 +934,7 @@ export function CampusApp() {
       </div>
       {!activeRoute ? (
         <div className="px-5 pb-4">
-          <button type="button" onClick={() => calculateRoute()} disabled={routeLoading || !originQuery || !destinationQuery} className="min-h-11 w-full rounded-full bg-[#5b238a] text-sm font-semibold text-white transition hover:bg-[#4b1d72] disabled:opacity-50">
+          <button type="button" onClick={() => calculateRoute()} disabled={routeLoading || !originQuery || !destinationQuery} className="route-primary min-h-11 w-full rounded-full bg-[#5b238a] text-sm font-semibold text-white transition hover:bg-[#4b1d72] disabled:opacity-50">
             {routeLoading ? "Calculating…" : "Get directions"}
           </button>
         </div>
@@ -894,12 +942,12 @@ export function CampusApp() {
       {routeError ? <p role="alert" className="mx-5 mb-4 rounded-xl bg-[#fce8e6] p-3 text-[13px] text-[#a50e0e]">{routeError}</p> : null}
       {activeRoute ? (
         <>
-          <div className="flex items-center gap-4 border-t-8 border-black/5 px-6 py-4">
+          <div className="flex items-center gap-4 border-t border-[#54277b]/10 px-5 py-4">
             <div className="min-w-0 flex-1">
               <p className="text-[22px] font-bold text-[#137333]">{routeMinutes} min <span className="text-[15px] font-medium text-[#5f6368]">· {Math.round(activeRoute.totalDistanceMeters)} m</span></p>
-              <p className="mt-0.5 text-[13px] text-[#5f6368]">{activeRoute.fromRoom} → {activeRoute.toRoom} · {activeRoute.transitions.some((transition) => transition.type === "stairs") ? "Includes stairs" : "Step-free route"}</p>
+              <p className="mt-0.5 text-[13px] text-[#5f6368]">{activeRoute.fromRoom} → {activeRoute.toRoom} · {activeRoute.transitions.some((transition) => transition.type === "stairs") ? "Includes stairs" : activeRoute.transitions.some((transition) => transition.type === "escalator") ? "Includes escalators" : "Step-free route"}</p>
             </div>
-            <button type="button" onClick={() => selectLeg(0)} disabled={!activeRoute.legs.length} className="flex h-11 items-center gap-2 rounded-full bg-[#5b238a] px-5 text-[15px] font-semibold text-white hover:bg-[#4b1d72] disabled:opacity-40">
+            <button type="button" onClick={() => selectLeg(0)} disabled={!activeRoute.legs.length} className="route-primary flex h-11 items-center gap-2 rounded-full bg-[#5b238a] px-5 text-[15px] font-semibold text-white hover:bg-[#4b1d72] disabled:opacity-40">
               <Glyph size={18}>{ICONS.start}</Glyph>Start
             </button>
           </div>
@@ -919,40 +967,63 @@ export function CampusApp() {
     <TourPanel
       tourIndex={tourIndex}
       overview={tourOverview}
-      cameraMode={tourCameraMode}
       accessibleOnly={accessibleOnly}
       activeRoute={activeRoute}
-      currentFloor={floor}
       routingGraph={routingGraph}
       buildingName={buildingName}
+      walking={tourWalking}
+      walkPaused={tourWalkPaused}
+      walkProgress={tourWalkProgress}
       onSelectStop={(idx) => goToTourStop(idx)}
+      onWalkTo={(idx) => goToTourStop(idx, undefined, true)}
+      onTogglePause={() => setTourWalkPaused((paused) => !paused)}
+      onSkipWalk={finishTourWalk}
       onOverview={openTour}
-      onToggleCameraMode={() => setTourCameraMode((mode) => (mode === "stop" ? "route" : "stop"))}
-      onSelectFloor={(lvl) => setFloor(lvl)}
       onToggleAccessible={toggleTourAccessible}
-      onDirectionsFrom={(roomId) => startDirectionsFrom(routingGraph?.rooms[roomId] ? roomId : "Cooperman Library Welcome Desk")}
       onPanorama={(locationId, title) => setPanoramaRoom({ id: locationId, title })}
       onClose={closeTour}
     />
   );
 
+
+  useEffect(() => {
+    function focusSearch(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.key !== "/" || event.altKey || event.metaKey || event.ctrlKey) return;
+      if (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable], dialog")) return;
+      const search = document.getElementById("room-search");
+      if (search instanceof HTMLInputElement) {
+        event.preventDefault();
+        search.focus();
+        search.select();
+      }
+    }
+    window.addEventListener("keydown", focusSearch);
+    return () => window.removeEventListener("keydown", focusSearch);
+  }, []);
+
+  const defaultHeight = touring ? tourWalking ? "260px" : "54dvh" : "46dvh";
+  const sheetSizeCss = height == null ? defaultHeight : `${height}px`;
   const signedInInitial = user?.name.trim().charAt(0).toUpperCase() || "?";
 
   return (
-    <div className="relative h-dvh min-h-0 overflow-hidden bg-[#f2f2f0] text-[#1f1f1f]" style={{ "--sheet-h": sheetHeight == null ? "46dvh" : `${sheetHeight}px` } as CSSProperties}>
+    <div ref={rootRef} data-tall={height && viewportHeight && height > viewportHeight - 145 && !navigating || undefined} className="campus-app relative h-dvh min-h-0 overflow-hidden bg-[#f2f2f0] text-[#1f1f1f]" style={{ "--rest-h": sheetSizeCss } as CSSProperties}>
       <main className="absolute inset-0">
         <MapView
           buildingId={buildingId}
           floor={floor}
           panelOpen={panelVisible}
           selectedRoom={selectedRoom}
+          selectedRoomPoint={selectedInfo ? routingGraph?.nodes[selectedInfo.nodeId]?.coordinates : undefined}
           onSelectRoom={handleMapRoomClick}
           activeRoute={activeRoute}
           activeLegIndex={activeLegIndex}
           directionMode={directionMode}
           tourMode={panel === "tour"}
           tourOverview={tourOverview}
-          tourCameraMode={tourCameraMode}
+          tourWalking={tourWalking}
+          tourWalkPaused={tourWalkPaused}
+          onTourWalkProgress={updateTourWalk}
+          onTourWalkDone={finishTourWalk}
           tourGeoJSON={tourGeoJSON}
           onSelectTourStop={(idx) => goToTourStop(idx)}
           pickedBuilding={pickedBuilding}
@@ -961,16 +1032,16 @@ export function CampusApp() {
       </main>
 
       {!navigating && panel !== "tour" ? (
-        <div className="pointer-events-none absolute top-4 right-28 left-[340px] z-20 hidden flex-wrap gap-1.5 md:flex lg:left-[364px] [&>button]:pointer-events-auto">{categoryChips(true)}</div>
+        <div className="category-strip absolute top-4 right-28 left-[340px] z-20 hidden gap-1.5 overflow-x-auto md:flex lg:left-[364px]">{categoryChips(true)}</div>
       ) : null}
 
-      {!navigating ? (
+      {!navigating && !touring ? (
         <button type="button" onClick={openContribute} aria-label={user ? `Account and contributions: ${user.name}` : "Sign in to contribute"} className={`absolute top-3 right-3 z-30 flex h-11 items-center justify-center rounded-full text-sm font-semibold text-white shadow-[0_1px_3px_rgba(60,64,67,.3)] md:top-4 md:right-4 ${user ? "w-11 bg-[#7b3fb0]" : "bg-[#5b238a] px-5 hover:bg-[#4b1d72]"}`}>
           {user ? signedInInitial : "Sign in"}
         </button>
       ) : null}
 
-      <LevelControl
+      {!touring && <LevelControl
         levels={campusLevels}
         floor={floor}
         onSelect={selectFloor}
@@ -979,7 +1050,7 @@ export function CampusApp() {
         onOutdoor={showOutdoor}
         routeLevels={routeLevels}
         className={navigating ? "top-[180px] md:top-4" : "top-[68px] md:top-[76px]"}
-      />
+      />}
 
       {panoramaRoom ? <PanoramaModal key={panoramaRoom.id} locationId={panoramaRoom.id} title={panoramaRoom.title} onClose={() => setPanoramaRoom(null)} /> : null}
 
@@ -987,42 +1058,48 @@ export function CampusApp() {
         <aside
           ref={sheetRef}
           id="map-controls"
-          aria-label="Search and places"
-          className={`smoked-glass absolute inset-x-0 bottom-0 z-20 flex flex-col overflow-hidden rounded-t-[20px] h-(--sheet-h) ${sheetDragging ? "" : "transition-[height]"} md:inset-x-auto md:h-auto md:top-4 md:bottom-auto md:left-4 md:max-h-[calc(100dvh-88px)] md:w-[312px] lg:w-[336px] ${panelVisible ? "md:rounded-2xl" : "md:rounded-[24px]"}`}
+          aria-label={touring ? "Campus tour" : "Search and places"}
+          data-tour={touring || undefined}
+          className={`smoked-glass absolute inset-x-0 bottom-0 z-20 flex flex-col overflow-hidden rounded-t-[20px] h-(--sheet-h) md:inset-x-auto md:h-auto md:top-4 md:bottom-auto md:left-4 md:max-h-[calc(100dvh-88px)] ${touring ? "md:w-[340px] lg:w-[376px]" : "md:w-[312px] lg:w-[336px]"} ${panelVisible ? "md:rounded-2xl" : "md:rounded-[24px]"}`}
         >
-          {/* Tap toggles between minimized and half; swipe up/down steps through min, half, full. */}
+          {/* Only the handle captures touch. Keep the scrollable content native. */}
           <button
             type="button"
             onPointerDown={(event) => {
+              if (!event.isPrimary || event.button !== 0) return;
+              sheetJustDragged.current = false;
               event.currentTarget.setPointerCapture(event.pointerId);
               sheetDrag.current = { y: event.clientY, height: sheetRef.current?.getBoundingClientRect().height ?? SHEET_MIN, moved: false };
             }}
             onPointerMove={(event) => {
               const drag = sheetDrag.current;
-              if (!drag) return;
+              if (!drag || !event.isPrimary) return;
               const dy = drag.y - event.clientY;
               if (!drag.moved && Math.abs(dy) < 6) return;
               drag.moved = true;
-              setSheetDragging(true);
-              setSheetHeight(clampSheet(drag.height + dy));
+              const flexible = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+              const value = sheetSize(drag.height + dy, window.innerHeight, flexible);
+              rootRef.current?.setAttribute("data-dragging", "");
+              rootRef.current?.style.setProperty("--drag-h", `${value}px`);
             }}
             onPointerUp={(event) => {
               const drag = sheetDrag.current;
-              sheetDrag.current = null;
-              setSheetDragging(false);
+              if (!event.isPrimary) return;
+              endDrag();
               if (!drag?.moved) return;
               sheetJustDragged.current = true;
               const height = clampSheet(drag.height + drag.y - event.clientY);
-              saveSheetHeight(height < SHEET_MIN + 24 ? SHEET_MIN : height);
+              saveSheetHeight(height < (touring ? 182 : SHEET_MIN + 24) ? SHEET_MIN : height);
             }}
-            onPointerCancel={() => { sheetDrag.current = null; setSheetDragging(false); }}
-            onClick={() => {
-              if (sheetJustDragged.current) { sheetJustDragged.current = false; return; }
+            onPointerCancel={endDrag}
+            onLostPointerCapture={endDrag}
+            onClick={(event) => {
+              if (event.detail && sheetJustDragged.current) { sheetJustDragged.current = false; return; }
               if (sheetMinimized) restoreSheet(); else saveSheetHeight(SHEET_MIN);
             }}
             aria-label={sheetMinimized ? "Show panel. Drag to resize" : "Minimize panel. Drag to resize"}
             aria-expanded={!sheetMinimized}
-            className="flex h-6 shrink-0 cursor-row-resize touch-none items-center justify-center md:hidden"
+            className="sheet-grip flex h-7 shrink-0 cursor-grab touch-none items-center justify-center active:cursor-grabbing md:hidden"
           >
             <span className="h-[5px] w-9 rounded-full bg-[#c4c7c5]" />
           </button>
@@ -1056,7 +1133,7 @@ export function CampusApp() {
                 {panel ? (
                   <button type="button" onClick={closeSearch} aria-label="Back to map" className={iconButton}><Glyph>{ICONS.back}</Glyph></button>
                 ) : (
-                  <button type="button" onClick={() => setMenuOpen(!menuOpen)} aria-label="Open menu" aria-expanded={menuOpen} className={iconButton}><Glyph>{ICONS.menu}</Glyph></button>
+                  <button type="button" onClick={() => { restoreSheet(); setMenuOpen(!menuOpen); }} aria-label="Open menu" aria-expanded={menuOpen} className={iconButton}><Glyph>{ICONS.menu}</Glyph></button>
                 )}
                 <label htmlFor="room-search" className="sr-only">Search rooms or places</label>
                 <input
@@ -1064,9 +1141,13 @@ export function CampusApp() {
                   value={query}
                   onChange={(event) => { setQuery(event.target.value); setSelectedRoom(null); setPanel("results"); }}
                   onFocus={() => { setMenuOpen(false); if (!panel) setPanel("results"); restoreSheet(); }}
-                  onKeyDown={(event) => event.key === "Enter" && goToQuery()}
+                  aria-keyshortcuts="/"
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") goToQuery();
+                    if (event.key === "Escape") { closeSearch(); event.currentTarget.blur(); }
+                  }}
                   className="h-full min-w-0 flex-1 bg-transparent px-1 text-[15px] text-[#1f1f1f] outline-none placeholder:text-[#5f6368]"
-                  placeholder="Search rooms or buildings"
+                  placeholder="Room or building"
                 />
                 {query || panel ? (
                   <button type="button" onClick={closeSearch} aria-label="Clear search" className={iconButton}><Glyph>{ICONS.close}</Glyph></button>
@@ -1092,7 +1173,7 @@ export function CampusApp() {
                   <RoomCard key={selectedRoom} id={selectedRoom} locationId={selectedDetails?.roomId ?? selectedRoom} name={selectedInfo?.name ?? selectedRoom} building={buildingName(selectedInfo?.building ?? buildingId ?? "")} level={selectedInfo?.level ?? floor ?? 1} stepFree={elevatorFloors.has(`${selectedInfo?.building}:${selectedInfo?.level}`)} media={ROOM_MEDIA[selectedDetails?.roomId ?? selectedRoom]} onClose={closeSearch} onDirections={() => startDirectionsTo(selectedRoom)} onFrom={() => startDirectionsFrom(selectedRoom)} onPanorama={() => setPanoramaRoom({ id: selectedDetails?.roomId ?? selectedRoom, title: selectedInfo?.name ?? selectedRoom })} onUpload={openContribute} />
                 ) : (
                   <div className={panel ? "" : "md:hidden"}>
-                    <div className="flex flex-wrap gap-1.5 px-4 pt-2 pb-1 md:hidden">{categoryChips(false)}</div>
+                    <div className="category-strip flex gap-1.5 overflow-x-auto px-4 pt-2 pb-1 md:hidden">{categoryChips(false)}</div>
                     {resultsList}
                   </div>
                 )}
@@ -1103,8 +1184,8 @@ export function CampusApp() {
       ) : null}
 
       {navigating && currentStep ? (
-        <section aria-label="Current step" aria-live="polite" className={`absolute inset-x-2.5 top-3 z-30 overflow-hidden rounded-[18px] shadow-[0_4px_16px_rgba(0,0,0,.25)] backdrop-blur-md md:right-auto md:top-4 md:w-[440px] ${showSteps ? "md:left-[340px] lg:left-[364px]" : "md:left-4"}`}>
-          <div className="flex items-center gap-4 bg-[#3d1760]/85 p-4 text-white md:px-5">
+        <section aria-label="Current step" aria-live="polite" className={`route-instruction absolute inset-x-2.5 top-3 z-30 overflow-hidden rounded-[18px] shadow-[0_4px_16px_rgba(0,0,0,.25)] backdrop-blur-md md:right-auto md:top-4 md:w-[440px] ${showSteps ? "md:left-[340px] lg:left-[364px]" : "md:left-4"}`}>
+          <div key={legNumber} className="tour-enter flex items-center gap-4 bg-[#3d1760]/85 p-4 text-white md:px-5">
             <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-[14px] bg-white/15"><WayfindingIcon name={currentStep.icon} size={30} /></span>
             <div className="min-w-0">
               <p className="text-xl leading-tight font-bold md:text-[22px]">{currentStep.text}</p>
@@ -1120,11 +1201,11 @@ export function CampusApp() {
       ) : null}
 
       {navigating ? (
-        <section aria-label="Trip summary" className={`smoked-glass absolute inset-x-0 bottom-0 z-30 flex-col gap-3.5 rounded-t-[20px] px-4 pt-4 pb-7 md:inset-x-auto md:bottom-6 md:w-[600px] md:flex-row md:items-center md:gap-5 md:rounded-[20px] md:py-3.5 md:pr-4 md:pl-6 ${showSteps ? "hidden md:left-[340px] lg:left-[364px] md:flex" : "flex md:left-1/2 md:-translate-x-1/2"}`}>
+        <section aria-label="Trip summary" className={`route-summary smoked-glass absolute inset-x-0 bottom-0 z-30 flex-col gap-3.5 rounded-t-[20px] px-4 pt-4 pb-7 md:inset-x-auto md:bottom-6 md:w-[600px] md:flex-row md:items-center md:gap-5 md:rounded-[20px] md:py-3.5 md:pr-4 md:pl-6 ${showSteps ? "hidden md:left-[340px] lg:left-[364px] md:flex" : "flex md:left-1/2 md:-translate-x-1/2"}`}>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-3">
               <p className="min-w-0 flex-1 text-[22px] font-bold text-[#137333]">{routeMinutes} min <span className="text-[15px] font-medium text-[#5f6368]">· {Math.round(activeRoute?.totalDistanceMeters ?? 0)} m · Step {legNumber} of {legs.length}</span></p>
-              <button type="button" onClick={closeDirections} className="h-12 rounded-full bg-[#fce8e6] px-5 text-[15px] font-semibold text-[#a50e0e] md:hidden">End</button>
+              <button type="button" onClick={closeDirections} className="h-12 rounded-full bg-[#fff0f1] px-5 text-[15px] font-semibold text-[#a50e0e] md:hidden">End</button>
             </div>
             <div aria-hidden="true" className="mt-2.5 flex gap-1">
               {legs.map((_, index) => <span key={index} className={`h-1 flex-1 rounded-sm ${index < legNumber ? "bg-[#5b238a]" : "bg-[#dadce0]"}`} />)}
@@ -1138,7 +1219,7 @@ export function CampusApp() {
             ) : (
               <button type="button" onClick={goToNextStep} aria-label="Next step" className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-full bg-[#5b238a] px-5 text-[15px] font-semibold text-white md:flex-none">Next<Glyph>{ICONS.next}</Glyph></button>
             )}
-            <button type="button" onClick={closeDirections} className="hidden h-12 rounded-full bg-[#fce8e6] px-5 text-[15px] font-semibold text-[#a50e0e] md:block">End</button>
+            <button type="button" onClick={closeDirections} className="hidden h-12 rounded-full bg-[#fff0f1] px-5 text-[15px] font-semibold text-[#a50e0e] md:block">End</button>
           </div>
         </section>
       ) : null}

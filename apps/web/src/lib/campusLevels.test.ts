@@ -18,6 +18,13 @@ describe("campus level availability", () => {
     expect(campusLevelsForSelection("N")).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
   });
 
+  it("offers West basement floors in order and skips the concourse for West", () => {
+    expect(campusLevelsForSelection("W").slice(0, 6)).toEqual([-4, -3, -2, -1, 1, 2]);
+    expect(campusBuildingsAtLevel(null, -1)).toEqual(["W"]);
+    expect(closestCampusLevel("W", -1)).toBe(-1);
+    expect(closestCampusLevel("W", 0)).toBe(1);
+  });
+
   it("moves an isolated building selection to its nearest valid level", () => {
     expect(closestCampusLevel("BTB", 18)).toBe(6);
     expect(closestCampusLevel("BTB", 0)).toBe(0);

@@ -1,6 +1,6 @@
 "use client";
 
-import { LngLat, Map as MapLibreMap, NavigationControl, Popup, setWorkerUrl } from "maplibre-gl";
+import { LngLat, Map as MapLibreMap, Marker, NavigationControl, Popup, setWorkerUrl } from "maplibre-gl";
 import type { ExpressionSpecification, FilterSpecification, GeoJSONSource, PaddingOptions } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -43,15 +43,20 @@ type Props = {
   floor: number | null;
   panelOpen: boolean;
   selectedRoom: string | null;
+  selectedRoomPoint?: [number, number];
   onSelectRoom: (roomId: string) => void;
   activeRoute?: RouteResult | null;
   activeLegIndex?: number | null;
   directionMode?: boolean;
   tourMode?: boolean;
   tourOverview?: boolean;
-  tourCameraMode?: "stop" | "route";
   tourGeoJSON?: TourOverlayGeoJSON | null;
   onSelectTourStop?: (index: number) => void;
+  /** Animate a walker along `activeRoute` with a camera that follows it. */
+  tourWalking?: boolean;
+  tourWalkPaused?: boolean;
+  onTourWalkProgress?: (progress: { leg: number; legFraction: number; fraction: number }) => void;
+  onTourWalkDone?: () => void;
   pickedBuilding?: CampusBuildingId | null;
   onPickBuilding?: (id: CampusBuildingId) => void;
 };
@@ -173,20 +178,38 @@ function cameraPadding(map: MapLibreMap, panelOpen: boolean) {
   const { clientWidth, clientHeight } = map.getContainer();
   if (clientWidth < 768) {
     const sheet = typeof document !== "undefined" ? document.getElementById("map-controls") : null;
-    const sheetHeight = panelOpen && sheet ? Math.round(sheet.getBoundingClientRect().height) : panelOpen ? Math.round(clientHeight * 0.44) : 74;
+    const sheetHeight = sheet ? Math.round(sheet.getBoundingClientRect().height) : panelOpen ? Math.round(clientHeight * 0.44) : 74;
     return {
-      top: 20,
+      top: 58,
       right: 16,
-      bottom: Math.min(sheetHeight + 12, Math.round(clientHeight * 0.5)),
+      bottom: Math.min(sheetHeight + 12, Math.round(clientHeight * 0.69)),
       left: 16,
     };
   }
+  const panelWidth = document.getElementById("map-controls")?.offsetWidth ?? 336;
   return panelOpen
-    ? { top: 80, right: 88, bottom: 72, left: clientWidth < 1024 ? 336 : 364 }
+    ? { top: 80, right: 88, bottom: 72, left: Math.min(panelWidth + 28, clientWidth * 0.49) }
     : { top: 130, right: 88, bottom: 100, left: 72 };
 }
 
 const CAMERA_BEARING = -29;
+/** Frame all five buildings inside the available map, including the tower tops. */
+function centerCampus(map: MapLibreMap, panelOpen: boolean, duration = 550) {
+  const { clientHeight, clientWidth } = map.getContainer();
+  const padding = cameraPadding(map, panelOpen);
+  const width = clientWidth - padding.left - padding.right;
+  const height = clientHeight - padding.bottom - padding.top;
+  const scale = Math.max(0.5, Math.min(width / 470, height / 535, 1.25));
+  map.easeTo({
+    center: [-73.96442, 40.76795],
+    zoom: 17.25 + Math.log2(scale),
+    bearing: CAMERA_BEARING,
+    pitch: 46,
+    offset: [(padding.left - padding.right) / 2, (padding.top - padding.bottom) / 2 + 53 * scale],
+    duration,
+  });
+}
+
 const EARTH_CIRCUMFERENCE_M = 40075016.686;
 const METERS_PER_DEGREE = 111320;
 
@@ -318,8 +341,8 @@ function fitFeatures(
       if (legBbox) {
         const [minX, minY, maxX, maxY] = legBbox;
         // Pad by ~25m so camera frames the route segment closely with clear corridor context
-        const minSpanLon = 0.00032; // ~25m
-        const minSpanLat = 0.00022; // ~25m
+        const minSpanLon = 0.00017; // Keep a little corridor context on short legs.
+        const minSpanLat = 0.00013; // ~25m
         const midX = (minX + maxX) / 2;
         const midY = (minY + maxY) / 2;
         const halfSpanX = Math.max((maxX - minX) / 2 + 0.0001, minSpanLon);
@@ -351,7 +374,7 @@ function fitFeatures(
   const elevation = indoor ? levelHeight(legLevel ?? floor) : 0;
 
   const targetMaxZoom = isStepFocus
-    ? 19.6 // Zoom closely on the active route corridor so users see turns and doors clearly
+    ? 20.1 // Zoom closely on the active route corridor so users see turns and doors clearly
     : activeRoute
       ? 19.3 // Short routes (one corridor) still fill the view; padding keeps long ones from cropping.
       : indoor
@@ -381,12 +404,22 @@ const BADGE_ICONS: Record<string, [color: string, icon: string]> = {
   "badge-restroom": ["#1d6fa8", '<g fill="#fff" stroke="none"><circle cx="7.5" cy="4.5" r="2"/><path d="M5.5 8h4a1 1 0 0 1 1 1v5h-1.5v7h-3v-7H4.5V9a1 1 0 0 1 1-1z"/><circle cx="16.5" cy="4.5" r="2"/><path d="M15 8h3l2.5 7H18v6h-3v-6h-2.5z"/></g>'],
 };
 
+// A soft continuous curve leaves space for the glyph without a hard white ring.
 function badgeSvg(color: string, icon: string): string {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><defs><filter id="s" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-opacity=".3"/></filter></defs><circle cx="32" cy="32" r="27" fill="#fff" filter="url(#s)"/><circle cx="32" cy="32" r="24" fill="${color}"/><g transform="translate(18 18) scale(1.1667)" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${icon}</g></svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+    <defs>
+      <filter id="s" x="-30%" y="-30%" width="160%" height="165%"><feDropShadow dy="3" stdDeviation="3" flood-color="#121029" flood-opacity=".35"/></filter>
+      <linearGradient id="light" x2="0" y2="1"><stop stop-color="#fff" stop-opacity=".21"/><stop offset=".58" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#130d31" stop-opacity=".15"/></linearGradient>
+      <path id="tile" d="M32 6C51 6 57 12 57 31S51 56 32 56 7 50 7 31 13 6 32 6Z"/>
+    </defs>
+    <use href="#tile" fill="${color}" filter="url(#s)"/>
+    <use href="#tile" fill="url(#light)" stroke="white" stroke-opacity=".42" stroke-width="1.6"/>
+    <g transform="translate(15.5 14.5) scale(1.375)" fill="none" stroke="white" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">${icon}</g>
+  </svg>`;
 }
 
 // Classrooms show as small dots until zoomed in, so amenities stand out.
-const CLASSROOM_DOT_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><circle cx="32" cy="32" r="11" fill="#fff"/><circle cx="32" cy="32" r="7.5" fill="#1e293b"/></svg>';
+const CLASSROOM_DOT_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><rect x="24" y="24" width="16" height="16" rx="6" fill="#475569" stroke="#fff" stroke-opacity=".48" stroke-width="2"/></svg>';
 
 async function addSvgImage(map: MapLibreMap, id: string, svg: string) {
   if (map.hasImage(id)) return;
@@ -404,10 +437,8 @@ async function registerCustomBadges(map: MapLibreMap) {
 }
 
 function tourPinSvg(label: string, status: "current" | "done" | "upcoming"): string {
-  const fill = status === "current" ? "#10b981" : status === "done" ? "#5b238a" : "#475569";
-  const ring = status === "current" ? '<circle cx="32" cy="32" r="29" fill="none" stroke="#10b981" stroke-opacity="0.35" stroke-width="4"/>' : "";
-  const fontSize = label.length > 1 ? 20 : 24;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">${ring}<circle cx="32" cy="32" r="24" fill="#fff"/><circle cx="32" cy="32" r="20.5" fill="${fill}"/><text x="32" y="33" text-anchor="middle" dominant-baseline="central" font-family="system-ui, -apple-system, sans-serif" font-size="${fontSize}" font-weight="700" fill="#fff">${label}</text></svg>`;
+  const fill = status === "current" ? "#067755" : status === "done" ? "#506072" : "#5b238a";
+  return badgeSvg(fill, `<text x="12" y="12.5" text-anchor="middle" dominant-baseline="central" font-family="system-ui,sans-serif" font-size="${label.length > 1 ? 14 : 17}" font-weight="700" fill="white" stroke="none">${label}</text>`);
 }
 
 async function ensureTourPinImages(map: MapLibreMap, geojson: TourOverlayGeoJSON) {
@@ -432,16 +463,10 @@ function markerIcon(classroomIcon: string): ExpressionSpecification {
 }
 
 async function registerRouteMarkerIcons(map: MapLibreMap) {
-  for (const [id, url] of [
-    ["route-start", "/icons/route-start.svg"],
-    ["route-destination", "/icons/route-destination.svg"],
-  ] as const) {
-    if (map.hasImage(id)) continue;
-    const image = new Image();
-    image.src = url;
-    await image.decode();
-    map.addImage(id, image, { pixelRatio: 2 });
-  }
+  await Promise.all([
+    addSvgImage(map, "route-start", badgeSvg("#04795d", '<circle cx="13" cy="4" r="1.5"/><path d="m6 21 4-5 2-7 4 4 3 1M5 12l4-4 3 1m0 5 4 3 1 4"/>')),
+    addSvgImage(map, "route-destination", badgeSvg("#b45309", '<path d="M6 21V4m0 1c5-4 7 3 13 0v10c-6 3-8-4-13 0"/>')),
+  ]);
 }
 
 /** Scales a color expression's RGB, so night floor plans keep each room's hue but read dark. */
@@ -483,7 +508,6 @@ function roomColor(selectedRoom: string | null, night = false): ExpressionSpecif
 // shortcut: ids found by matching basemap footprints to hunter-floors.geojson masses; recheck if the basemap or campus data changes.
 const BASEMAP_HUNTER_IDS = [1081114240, 2653453830, 2668640830, 2668865400, 36068380];
 
-// Level matters: some basement rooms share a room id with an upper floor (WB406 is stored as W406 on level -4).
 function selectedRoomFilter(roomId: string | null, level: number | null): FilterSpecification {
   return ["all", ["==", ["get", "kind"], "room"], ["==", ["get", "roomId"], roomId ?? "__none__"], ["==", ["get", "level"], level ?? 1]];
 }
@@ -549,9 +573,11 @@ function setMode(
       map.setLayoutProperty(id, "visibility", indoor ? "visible" : "none");
     }
   }
+  if (tourMode && map.getLayer("campus-room-labels")) map.setLayoutProperty("campus-room-labels", "visibility", "none");
   // Neighbors would hide floor plates indoors, so the city context is outdoor-only.
   for (const id of ["campus-flat", "building-labels", "campus-entrances", "context-buildings", "transit-stops", "transit-link"]) {
-    if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", indoor ? "none" : "visible");
+    const tourClutter = tourMode && ["building-labels", "campus-entrances", "transit-stops", "transit-link"].includes(id);
+    if (map.getLayer(id)) map.setLayoutProperty(id, "visibility", indoor || tourClutter ? "none" : "visible");
   }
 
   // Skybridges connect campus buildings at Level 3.
@@ -587,11 +613,11 @@ function setMode(
   }
   map.setFilter("walls", indoorFilter("wall", floor, effectiveBuildingId));
 
-  const markerFilter = (
-    effectiveBuildingId == null
-      ? ["==", ["get", "level"], floor]
-      : ["all", ["==", ["get", "level"], floor], ["==", ["get", "building"], effectiveBuildingId]]
-  ) as FilterSpecification;
+  const markerFilter = [
+    "all",
+    ["==", ["get", "level"], floor],
+    ["in", ["get", "building"], ["literal", campusBuildingsAtLevel(effectiveBuildingId, floor)]],
+  ] as FilterSpecification;
 
   if (map.getLayer("campus-room-labels")) map.setFilter("campus-room-labels", markerFilter);
 
@@ -613,15 +639,19 @@ export function MapView({
   floor,
   panelOpen,
   selectedRoom,
+  selectedRoomPoint,
   onSelectRoom,
   activeRoute,
   activeLegIndex,
   directionMode = false,
   tourMode = false,
   tourOverview = false,
-  tourCameraMode = "stop",
   tourGeoJSON = null,
   onSelectTourStop,
+  tourWalking = false,
+  tourWalkPaused = false,
+  onTourWalkProgress,
+  onTourWalkDone,
   pickedBuilding = null,
   onPickBuilding,
 }: Props) {
@@ -640,6 +670,12 @@ export function MapView({
   const tourGeoJSONRef = useRef(tourGeoJSON);
   tourModeRef.current = tourMode;
   tourGeoJSONRef.current = tourGeoJSON;
+  const tourWalkPausedRef = useRef(tourWalkPaused);
+  tourWalkPausedRef.current = tourWalkPaused;
+  const onTourWalkProgressRef = useRef(onTourWalkProgress);
+  onTourWalkProgressRef.current = onTourWalkProgress;
+  const onTourWalkDoneRef = useRef(onTourWalkDone);
+  onTourWalkDoneRef.current = onTourWalkDone;
   const dataRef = useRef<FloorFeature[]>([]);
   const tooltipRef = useRef<HTMLDivElement>(null);
   const basemapLayersRef = useRef<BasemapLayer[]>([]);
@@ -698,7 +734,7 @@ export function MapView({
         basemapLayersRef.current = (map.getStyle().layers ?? []).filter((layer) => layer.type !== "fill-extrusion").map(({ id, type }) => ({ id, type }));
         await Promise.all([registerCustomBadges(map), registerRouteMarkerIcons(map)]);
         if (cancelled) return;
-        const response = await fetch("/data/hunter-floors.geojson?v=10");
+        const response = await fetch("/data/hunter-floors.geojson?v=11");
         if (!response.ok) throw new Error(`Could not load floor data (${response.status})`);
         const data = await response.json();
         if (cancelled) return;
@@ -894,7 +930,7 @@ export function MapView({
         });
         map.addSource("campus-markers", {
           type: "geojson",
-          data: "/data/campus-markers.geojson?v=12",
+          data: "/data/campus-markers.geojson?v=14",
         });
         map.addLayer({
           id: "campus-room-labels",
@@ -957,7 +993,7 @@ export function MapView({
             "fill-extrusion-color": ["coalesce", ["get", "color"], "#8b5cf6"],
             "fill-extrusion-base": ["get", "base"],
             "fill-extrusion-height": ["get", "height"],
-            "fill-extrusion-opacity": 0.65,
+            "fill-extrusion-opacity": 0.94,
             "fill-extrusion-vertical-gradient": true,
           },
         });
@@ -983,8 +1019,8 @@ export function MapView({
           source: "route-markers",
           layout: {
             "symbol-placement": "point",
-            "icon-image": ["match", ["get", "kind"], "start", "route-start", "route-destination"],
-            "icon-size": 0.8,
+            "icon-image": ["match", ["get", "kind"], "start", "route-start", "escalator", "badge-escalator", "stairs", "badge-stairs", "elevator", "badge-elevator", "route-destination"],
+            "icon-size": 1.08,
             "icon-allow-overlap": true,
             "icon-ignore-placement": true,
             "text-field": [
@@ -996,8 +1032,8 @@ export function MapView({
               ["get", "label"]
             ],
             "text-size": 12,
-            "text-anchor": "left",
-            "text-offset": [1.25, 0],
+            "text-anchor": ["case", ["==", ["get", "kind"], "destination"], "top", "bottom"],
+            "text-offset": ["case", ["==", ["get", "kind"], "destination"], ["literal", [0, 1.6]], ["literal", [0, -1.6]]],
             "text-allow-overlap": true,
             "text-ignore-placement": true,
             "symbol-height-anchor": "absolute",
@@ -1006,14 +1042,10 @@ export function MapView({
             "text-rotation-alignment": "viewport",
           },
           paint: {
-            "text-color": [
-              "case",
-              ["==", ["get", "kind"], "start"], "#065f46",
-              ["==", ["get", "kind"], "destination"], "#92400e",
-              "#4338ca"
-            ],
+            "text-color": "#35214f",
             "text-halo-color": "#ffffff",
-            "text-halo-width": 2.5,
+            "text-halo-width": 1.8,
+            "text-halo-blur": 0.8,
           },
         });
         map.addLayer({
@@ -1070,7 +1102,7 @@ export function MapView({
           source: "campus-entrances",
           layout: {
             "icon-image": ["case", ["get", "accessible"], "badge-entrance-accessible", "badge-entrance"],
-            "icon-size": 0.82,
+            "icon-size": 0.94,
             "icon-allow-overlap": false,
             "text-field": ["get", "name"],
             "text-size": ["interpolate", ["linear"], ["zoom"], 16.5, 0, 17.0, 11],
@@ -1102,13 +1134,14 @@ export function MapView({
             visibility: "none",
             "symbol-placement": "point",
             "icon-image": ["concat", "tour-pin-", ["get", "number"], "-", ["get", "status"]],
-            "icon-size": ["case", ["==", ["get", "status"], "current"], 0.92, 0.72],
+            "icon-size": ["case", ["==", ["get", "status"], "current"], 1.18, 0.97],
             "icon-allow-overlap": true,
             "icon-ignore-placement": true,
             "symbol-height-anchor": "absolute",
             "symbol-height-offset": ["get", "heightOffset"],
             "text-field": ["case", ["==", ["get", "status"], "current"], ["concat", "Stop ", ["get", "number"], " · ", ["get", "title"]], ""],
             "text-size": 12,
+            "text-optional": true,
             "text-anchor": "bottom",
             "text-offset": [0, -1.55],
             "text-allow-overlap": true,
@@ -1188,6 +1221,7 @@ export function MapView({
         // Outdoors, tapping one of Hunter's buildings opens its card (stops and entrances on top win).
         const buildingLayers = ["building-labels", EXTERIOR_PICK_LAYER];
         map.on("click", buildingLayers, (event) => {
+          if (tourModeRef.current) return;
           const onTop = ["transit-stops", "campus-entrances"].filter((id) => map.getLayer(id));
           if (onTop.length && map.queryRenderedFeatures(event.point, { layers: onTop }).length) return;
           const building = String(event.features?.[0]?.properties?.building ?? "");
@@ -1209,6 +1243,7 @@ export function MapView({
         if (window.matchMedia("(hover: hover)").matches) {
           let hoveredId = "";
           map.on("mousemove", "rooms", (event) => {
+            if (tourModeRef.current) return;
             const props = event.features?.[0]?.properties;
             const tooltip = tooltipRef.current;
             if (String(props?.id ?? "") !== hoveredId) {
@@ -1250,6 +1285,7 @@ export function MapView({
         setStatus("");
         setReady(true);
         if (rootRef.current) rootRef.current.dataset.ready = "1";
+        if (floorRef.current == null && !tourModeRef.current) centerCampus(map, panelOpenRef.current, 0);
         // A slow sweep onto campus, only on a student's first visit; any drag or zoom stops it.
         let seen = true;
         try {
@@ -1261,7 +1297,7 @@ export function MapView({
         if (!seen && floorRef.current == null && !prefersReducedMotion()) {
           const end = { center: map.getCenter(), zoom: map.getZoom(), pitch: map.getPitch(), bearing: map.getBearing() };
           map.jumpTo({ zoom: end.zoom - 1.8, pitch: 30, bearing: end.bearing - 140 });
-          map.easeTo({ ...end, duration: 5000, easing: (t) => 1 - (1 - t) ** 3 });
+          map.easeTo({ ...end, duration: 2300, easing: (t) => 1 - (1 - t) ** 3 });
         }
       } catch (err) {
         setStatus(err instanceof Error ? err.message : "Could not load campus map");
@@ -1359,8 +1395,8 @@ export function MapView({
       ["rooms", "fill-extrusion-opacity", directionMode ? 0.35 : 1],
       ["room-outlines", "fill-extrusion-opacity", 1],
       ["walls", "fill-extrusion-opacity", directionMode ? 0.5 : 1],
-      ["campus-room-labels", "icon-opacity", directionMode ? 0.3 : 1],
-      ["campus-room-labels", "text-opacity", directionMode ? 0.4 : 1],
+      ["campus-room-labels", "icon-opacity", directionMode ? 0.12 : 1],
+      ["campus-room-labels", "text-opacity", directionMode ? 0.28 : 1],
     ];
     const present = opacities.filter(([layer]) => map.getLayer(layer));
     const floorChanged = shownFloorRef.current !== floor;
@@ -1401,6 +1437,8 @@ export function MapView({
     for (const [id, [day, nightDim]] of Object.entries(INDOOR_COLORS)) {
       if (map.getLayer(id)) map.setPaintProperty(id, "fill-extrusion-color", night ? dim(day, nightDim) : day);
     }
+    map.setPaintProperty("route-markers-label", "text-color", night ? "#f9f6ff" : "#35214f");
+    map.setPaintProperty("route-markers-label", "text-halo-color", night ? "#16152b" : "#ffffff");
     map.setPaintProperty("campus-room-labels", "text-color", night ? "#e5e7eb" : "#1e293b");
     map.setPaintProperty("campus-room-labels", "text-halo-color", night ? "#111827" : "#ffffff");
   }, [ready, night]);
@@ -1461,11 +1499,16 @@ export function MapView({
 
   useEffect(() => {
     const map = mapRef.current;
-    // Picking a room brings it into view; route framing below takes over in Directions.
+    // Use the routing point for places such as the subway entrance without a room polygon.
     if (!ready || !map || !selectedRoom || directionMode || tourMode) return;
-    fitRoom(map, dataRef.current, selectedRoom, floorRef.current, panelOpenRef.current);
+    const roomInView = fitRoom(map, dataRef.current, selectedRoom, floorRef.current, panelOpenRef.current);
+    if (!roomInView && selectedRoomPoint) {
+      const [lng, lat] = selectedRoomPoint;
+      const box: [number, number, number, number] = [lng, lat, lng, lat];
+      fitElevated(map, box, levelHeight(floorRef.current ?? 1), 52, cameraPadding(map, panelOpenRef.current), 18.8);
+    }
     return () => { map.stop(); };
-  }, [ready, selectedRoom, directionMode, tourMode]);
+  }, [ready, selectedRoom, selectedRoomPoint, directionMode, tourMode]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -1524,27 +1567,21 @@ export function MapView({
         map.setLayoutProperty("tour-pins", "visibility", "visible");
         map.setFilter("tour-pins", outdoor
           ? ["any", ["==", ["get", "optional"], false], ["==", ["get", "status"], "current"]]
-          : ["==", ["get", "level"], floor ?? 1]);
+          : ["all", ["==", ["get", "level"], floor ?? 1], ["==", ["get", "status"], "current"]]);
       }
     });
     return () => { cancelled = true; };
   }, [ready, tourMode, tourOverview, tourGeoJSON, outdoor, floor]);
 
+  const wasTouring = useRef(false);
   useEffect(() => {
     const map = mapRef.current;
-    if (!ready || !map || !tourMode) return;
+    if (!ready || !map) return;
+    if (wasTouring.current && !tourMode && floor == null) centerCampus(map, panelOpenRef.current);
+    wasTouring.current = tourMode;
+    if (!tourMode || tourWalking) return;
     if (tourOverview) {
-      fitFeatures(map, dataRef.current, null, null, panelOpenRef.current, null, null, false);
-      return () => { map.stop(); };
-    }
-    if (tourCameraMode === "route" && activeRoute) {
-      const floorLegs = activeRoute.legs.filter((l) => l.level === floor);
-      const routeBox = bboxOfCoords(floorLegs.flatMap((l) => l.coordinates));
-      if (routeBox) {
-        fitElevated(map, routeBox, levelHeight(floor ?? 1), 45, cameraPadding(map, panelOpenRef.current), 18.6);
-      } else {
-        fitFeatures(map, dataRef.current, floor, null, panelOpenRef.current, activeRoute, null, true);
-      }
+      centerCampus(map, true);
       return () => { map.stop(); };
     }
     if (selectedRoom && fitRoom(map, dataRef.current, selectedRoom, floor, panelOpenRef.current, 18.9, { centerOnRoom: true, pitch: 45 })) {
@@ -1561,7 +1598,90 @@ export function MapView({
       fitFeatures(map, dataRef.current, floor, null, panelOpenRef.current, activeRoute, null, true);
     }
     return () => { map.stop(); };
-  }, [ready, tourMode, tourOverview, tourCameraMode, selectedRoom, floor, activeRoute]);
+  }, [ready, tourMode, tourOverview, tourWalking, selectedRoom, floor, activeRoute]);
+
+  // Tour walk: a dot walks the route leg by leg at an easy pace while a low camera trails it, turning with the path.
+  // Floor changes pause briefly so the next floor can fade in; the parent switches floors from the progress reports.
+  useEffect(() => {
+    const map = mapRef.current;
+    const route = activeRoute;
+    if (!ready || !map || !tourMode || !tourWalking || !route?.legs.length) return;
+    const metres = ([lng1, lat1]: [number, number], [lng2, lat2]: [number, number]) =>
+      Math.hypot((lng2 - lng1) * METERS_PER_DEGREE * Math.cos((lat1 * Math.PI) / 180), (lat2 - lat1) * METERS_PER_DEGREE);
+    const legs = route.legs.map((leg) => {
+      const cum = [0];
+      for (let i = 1; i < leg.coordinates.length; i++) cum.push(cum[i - 1] + metres(leg.coordinates[i - 1], leg.coordinates[i]));
+      return { leg, cum, length: cum[cum.length - 1] };
+    });
+    const total = legs.reduce((sum, item) => sum + item.length, 0) || 1;
+    const speed = Math.max(5, total / 22); // metres per second on screen; long walks stay under about 22 s
+    const element = document.createElement("div");
+    element.className = "tour-walker";
+    const marker = new Marker({ element }).setLngLat(legs[0].leg.coordinates[0]).addTo(map);
+    let legIndex = 0;
+    let along = 0;
+    let pause = 0;
+    let walked = 0;
+    let last = performance.now();
+    let lastReport = 0;
+    let bearing = map.getBearing();
+    let frame = 0;
+    const report = () => onTourWalkProgressRef.current?.({ leg: legIndex, legFraction: legs[legIndex].length ? along / legs[legIndex].length : 1, fraction: Math.min(1, walked / total) });
+    report();
+
+    const step = (now: number) => {
+      const dt = Math.min(64, now - last);
+      last = now;
+      if (tourWalkPausedRef.current) {
+        frame = requestAnimationFrame(step);
+        return;
+      }
+      if (pause > 0) pause -= dt;
+      else {
+        const move = (speed * dt) / 1000;
+        walked += Math.min(move, legs[legIndex].length - along);
+        along += move;
+        if (along >= legs[legIndex].length) {
+          if (legIndex === legs.length - 1) {
+            onTourWalkProgressRef.current?.({ leg: legIndex, legFraction: 1, fraction: 1 });
+            onTourWalkDoneRef.current?.();
+            return;
+          }
+          const changesFloor = legs[legIndex + 1].leg.level !== legs[legIndex].leg.level;
+          legIndex++;
+          along = 0;
+          pause = changesFloor ? 1400 : 0;
+          report();
+        }
+      }
+      const { leg, cum, length } = legs[legIndex];
+      const points = leg.coordinates;
+      const d = Math.min(along, length);
+      let i = 1;
+      while (i < cum.length - 1 && cum[i] < d) i++;
+      const a = points[Math.max(0, i - 1)];
+      const b = points[Math.min(points.length - 1, i)];
+      const span = (cum[i] ?? 0) - (cum[i - 1] ?? 0);
+      const t = span > 0 ? (d - cum[i - 1]) / span : 0;
+      const position: [number, number] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      if (span > 0) {
+        const heading = (Math.atan2((b[0] - a[0]) * Math.cos((a[1] * Math.PI) / 180), b[1] - a[1]) * 180) / Math.PI;
+        bearing += ((((heading - bearing) % 360) + 540) % 360 - 180) * (1 - Math.exp(-dt / 320));
+      }
+      const height = levelHeight(leg.level);
+      map.jumpTo({ center: liftedOnGround(map, position, height), zoom: 20.2, pitch: 60, bearing, padding: cameraPadding(map, panelOpenRef.current) });
+      marker.setLngLat(liftedOnGround(map, position, height));
+      if (now - lastReport > 150) { lastReport = now; report(); }
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+    return () => {
+      cancelAnimationFrame(frame);
+      marker.remove();
+      // jumpTo keeps its padding; clear it so later fits keep their own framing.
+      map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
+    };
+  }, [ready, tourMode, tourWalking, activeRoute]);
 
   async function savePostcardNow() {
     const root = rootRef.current?.parentElement;
@@ -1583,6 +1703,14 @@ export function MapView({
       {outdoor && ready ? <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{ background: SEASON_TINT[season] }} /> : null}
       <div aria-hidden="true" className="pointer-events-none absolute inset-0 transition-opacity duration-700" style={{ background: outdoor ? scene.overlay.join(", ") || "none" : INDOOR_GOLDEN_OVERLAY, opacity: outdoor || time === "golden" ? 1 : 0 }} />
       {outdoor && ready ? <WeatherLayer weather={weather} season={season} time={time} /> : null}
+      {ready && outdoor && !tourMode && (
+        <button type="button" aria-label="Recenter campus" title="Recenter campus" onClick={() => { if (mapRef.current) centerCampus(mapRef.current, panelOpen); }}
+          className="smoked-glass absolute top-3 left-3 z-10 flex size-11 items-center justify-center rounded-full text-[#522080] hover:bg-white active:scale-95 md:top-auto md:right-4 md:bottom-[148px] md:left-auto md:rounded-xl">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="7.5" /><circle cx="12" cy="12" r="2.5" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+          </svg>
+        </button>
+      )}
       {ready ? (
         <SceneControl
           time={time}
@@ -1597,7 +1725,7 @@ export function MapView({
           onPostcard={savePostcardNow}
           indoor={!outdoor}
           // Step-by-step guidance hides the sheet and shows the trip summary at the bottom instead.
-          className={`absolute left-3 z-20 transition-[bottom] md:left-1/2 md:-translate-x-1/2 ${tourMode ? "hidden md:flex md:bottom-4" : activeLegIndex != null ? "bottom-[220px] md:bottom-28" : "bottom-[calc(min(var(--sheet-h,46dvh),70dvh)+12px)] md:bottom-4"}`}
+          className={`scene-position absolute left-3 z-20 md:left-1/2 md:-translate-x-1/2 ${tourMode ? "hidden md:flex md:bottom-4" : activeLegIndex != null ? "bottom-[190px] md:bottom-36" : "bottom-[min(calc(var(--sheet-h,46dvh)+12px),calc(100dvh-126px))] md:bottom-4"}`}
         />
       ) : null}
       {toast ? <p role="status" className="smoked-glass pointer-events-none absolute top-20 left-1/2 z-30 -translate-x-1/2 rounded-full px-4 py-2 text-sm font-semibold text-[#3c4043]">{toast}</p> : null}

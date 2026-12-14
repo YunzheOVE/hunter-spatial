@@ -19,8 +19,15 @@ describe("first-week tour", () => {
     for (const stop of TOUR_STOPS) if (!stop.roomId.startsWith("Skybridge")) expect(floorRooms.has(stop.roomId), stop.roomId).toBe(true);
   });
 
-  it("every stop photo exists in public/", () => {
-    for (const stop of TOUR_STOPS) if (stop.photo) expect(fs.existsSync(path.resolve(__dirname, "../../public", `.${stop.photo.src}`)), stop.photo.src).toBe(true);
+  it("every stop has a local photo, a description and an attribution link", () => {
+    for (const stop of TOUR_STOPS) {
+      const photo = stop.photo;
+      if (!photo) throw new Error(`Missing tour photo for ${stop.title}`);
+      expect(photo.alt).toBeTruthy();
+      expect(photo.credit).toBeTruthy();
+      expect(photo.href).toMatch(/^https:\/\//);
+      expect(fs.existsSync(path.resolve(__dirname, "../../public", `.${photo.src}`)), photo.src).toBe(true);
+    }
   });
 
   // Main path skips detours; each detour is reached from the stop before it and returns to the next main stop.
@@ -35,14 +42,14 @@ describe("first-week tour", () => {
 
   it("assigns readable stop numbers, detour links, and GeoJSON pins", () => {
     expect(tourStopNumber(0)).toBe("1");
-    expect(tourStopNumber(4)).toBe("5");
-    expect(tourStopNumber(5)).toBe("5a");
-    expect(tourStopNumber(6)).toBe("6");
+    expect(tourStopNumber(3)).toBe("4");
+    expect(tourStopNumber(4)).toBe("4a");
+    expect(tourStopNumber(5)).toBe("5");
 
-    const detourMeta = tourStopMeta(5);
-    expect(detourMeta.parentIndex).toBe(4);
-    expect(detourMeta.prevMainIndex).toBe(4);
-    expect(detourMeta.nextMainIndex).toBe(6);
+    const detourMeta = tourStopMeta(4);
+    expect(detourMeta.parentIndex).toBe(3);
+    expect(detourMeta.prevMainIndex).toBe(3);
+    expect(detourMeta.nextMainIndex).toBe(5);
 
     const overlay = tourOverlayGeoJSON(graph, 3, false);
     expect(overlay.pins.features).toHaveLength(TOUR_STOPS.length);

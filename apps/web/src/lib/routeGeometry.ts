@@ -1,4 +1,5 @@
 import type { RouteLeg, RouteResult, RouteTransition } from "./pathfinding";
+import { campusLevelCode } from "./campusLevels";
 
 export const STOREY_HEIGHT = 3.5;
 
@@ -54,8 +55,8 @@ export type RouteGeoJSON = {
  */
 export function smoothRoutePolyline(
   coords: [number, number][],
-  cornerRadiusMeters: number = 1.2,
-  numCurvePts: number = 4
+  cornerRadiusMeters: number = 1.6,
+  numCurvePts: number = 9
 ): [number, number][] {
   if (coords.length < 3) return coords;
 
@@ -165,7 +166,7 @@ function lineToRibbonQuads(coords: [number, number][], ribbonWidthMeters: number
 
   // Add round join discs at vertices for seamless curved transitions
   for (let i = 0; i < coords.length; i++) {
-    const disc = circleToExtrusionPolygon(coords[i], halfWidthM, 8)[0];
+    const disc = circleToExtrusionPolygon(coords[i], halfWidthM, 20)[0];
     quads.push(disc);
   }
 
@@ -178,7 +179,7 @@ function lineToRibbonQuads(coords: [number, number][], ribbonWidthMeters: number
 function circleToExtrusionPolygon(
   center: [number, number],
   radiusMeters: number = 0.9,
-  sides: number = 12
+  sides: number = 40
 ): number[][][][] {
   const [lon, lat] = center;
   const meterToDeg = 1 / 111320;
@@ -190,6 +191,7 @@ function circleToExtrusionPolygon(
     const dy = Math.sin(angle) * radiusMeters * meterToDeg;
     ring.push([lon + dx, lat + dy]);
   }
+  ring[sides] = ring[0];
   return [[ring]];
 }
 
@@ -212,8 +214,8 @@ export function routeToGeoJSON(route: RouteResult | null | undefined): RouteGeoJ
     const leg = route.legs[i];
     if (leg.coordinates.length < 2) continue;
 
-    const smoothedCoords = smoothRoutePolyline(leg.coordinates, 1.2, 4);
-    const quads = lineToRibbonQuads(smoothedCoords, 0.85);
+    const smoothedCoords = smoothRoutePolyline(leg.coordinates);
+    const quads = lineToRibbonQuads(smoothedCoords, 1.05);
     if (quads.length === 0) continue;
 
     const floorBase = Math.max(0, (leg.level - 1) * STOREY_HEIGHT);
@@ -232,7 +234,7 @@ export function routeToGeoJSON(route: RouteResult | null | undefined): RouteGeoJ
         base: floorBase + 0.24,
         height: floorBase + 0.38,
         distanceMeters: leg.distanceMeters,
-        color: "#8b5cf6",
+        color: "#9565ff",
       },
     });
   }
@@ -331,10 +333,8 @@ export function routeToGeoJSON(route: RouteResult | null | undefined): RouteGeoJ
     if (tr.type === "bridge") {
       const destName = DEST_BUILDING_NAMES[tr.toBuilding] ?? tr.toBuilding;
       label = destName ? `Skybridge → ${destName}` : "Skybridge";
-    } else if (tr.type === "elevator") {
-      label = `Elevator → L${tr.toLevel}`;
-    } else if (tr.type === "stairs") {
-      label = `Stairs → L${tr.toLevel}`;
+    } else if (tr.type === "elevator" || tr.type === "stairs" || tr.type === "escalator") {
+      label = `${tr.type[0].toUpperCase()}${tr.type.slice(1)} → ${campusLevelCode(tr.toLevel)}`;
     }
 
     markerFeatures.push({
@@ -368,7 +368,7 @@ export function routeArrows(route: RouteResult | null | undefined, spacingMeters
   const legs = (route?.legs ?? [])
     .filter((leg) => leg.coordinates.length >= 2)
     .map((leg, index) => {
-      const coords = smoothRoutePolyline(leg.coordinates, 1.2, 4);
+      const coords = smoothRoutePolyline(leg.coordinates);
       const segments = coords.slice(1).map((end, i) => {
         const start = coords[i];
         const cosLat = Math.max(0.01, Math.cos((((start[1] + end[1]) / 2) * Math.PI) / 180));

@@ -75,6 +75,17 @@ describe("persistent panorama storage", () => {
     expect(store.isKnownLocation("invented-room")).toBe(false);
     expect(store.isKnownLocation("toString")).toBe(false);
   });
+
+  it("keeps older basement uploads available without borrowing above-ground uploads", () => {
+    addPanorama(1, "approved", "2026-10-12 12:00:00");
+    addPanorama(2, "approved", "2026-10-12 12:00:00");
+    const setLocation = database.prepare("UPDATE panoramas SET location_id = ? WHERE id = ?");
+    setLocation.run("W311", 1);
+    setLocation.run("W406", 2);
+    expect(store.findApprovedPanorama(database, "WB311")?.id).toBe(1);
+    expect(store.findApprovedPanorama(database, "WB406")).toBeNull();
+    expect(store.findApprovedPanorama(database, "W406")?.id).toBe(2);
+  });
 });
 
 describe("panorama read endpoints", () => {

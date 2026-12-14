@@ -11,15 +11,27 @@ export const STOREY_HEIGHT = 3.5;
 export type CampusBuildingId = keyof typeof CAMPUS_TOP_FLOORS;
 
 const CAMPUS_BUILDINGS = Object.keys(CAMPUS_TOP_FLOORS) as CampusBuildingId[];
+const CAMPUS_BOTTOM_FLOORS: Record<CampusBuildingId, number> = { N: 0, E: 1, W: -4, TH: 0, BTB: 0 };
 const CAMPUS_LEVELS = [
+  -4, -3, -2, -1,
   0,
   ...Array.from({ length: Math.max(...Object.values(CAMPUS_TOP_FLOORS)) }, (_, index) => index + 1),
 ];
 
 function hasCampusLevel(building: CampusBuildingId, level: number): boolean {
-  return level === 0
-    ? building === "N" || building === "TH" || building === "BTB"
-    : level >= 1 && level <= CAMPUS_TOP_FLOORS[building];
+  // West goes directly from B1 to Level 1.
+  return level >= CAMPUS_BOTTOM_FLOORS[building] && level <= CAMPUS_TOP_FLOORS[building]
+    && (building !== "W" || level !== 0);
+}
+
+export function campusLevelName(level: number): string {
+  if (level < 0) return `Basement ${-level}`;
+  return level === 0 ? "Concourse" : `Level ${level}`;
+}
+
+export function campusLevelCode(level: number): string {
+  if (level < 0) return `B${-level}`;
+  return level === 0 ? "C" : `L${level}`;
 }
 
 export function campusBuildingsAtLevel(
@@ -44,6 +56,6 @@ export function campusPodiumLevels(
 }
 
 export function closestCampusLevel(building: CampusBuildingId, level: number): number {
-  const firstLevel = building === "N" || building === "TH" || building === "BTB" ? 0 : 1;
-  return Math.min(Math.max(level, firstLevel), CAMPUS_TOP_FLOORS[building]);
+  if (building === "W" && level === 0) return 1;
+  return Math.min(Math.max(level, CAMPUS_BOTTOM_FLOORS[building]), CAMPUS_TOP_FLOORS[building]);
 }

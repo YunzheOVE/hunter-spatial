@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { campusLevelName } from "@/lib/campusLevels";
 import type { ApprovedPanorama } from "@/lib/panorama";
 import type { RoomMedia } from "@/lib/roomMedia";
 import { Glyph } from "./WayfindingIcon";
@@ -56,7 +57,7 @@ export function RoomCard({ id, locationId, name, building, level, media, stepFre
   const photoDialog = useRef<HTMLDialogElement>(null);
   const approved = useApprovedPanorama(locationId);
   const title = name && name !== id ? name : id;
-  const levelLabel = level === 0 ? "Concourse" : `Level ${level}`;
+  const levelLabel = campusLevelName(level);
   const hasPanorama = Boolean(approved || media?.panorama);
   const heroImage = approved?.imageUrl ?? media?.panorama?.preview ?? media?.photo?.src;
   // Approved uploads open in the in-app viewer; hosted tours open as a link in a new tab.

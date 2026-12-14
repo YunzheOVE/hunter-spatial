@@ -1,5 +1,6 @@
 import createGraph, { type Graph, type Link, type Node } from "ngraph.graph";
 import { aStar } from "ngraph.path";
+import { campusLevelName } from "./campusLevels";
 
 export type RoutingNode = {
   coordinates: [number, number];
@@ -70,16 +71,25 @@ const WALKING_SPEED_MPS = 1.0; // crowded corridors, doors and turns slow the ~1
 // Vertical travel per storey (~3.5 m incl. landings), slowed for crowded stairwells.
 const STAIRS_UP_S_PER_FLOOR = 22;
 const STAIRS_DOWN_S_PER_FLOOR = 14;
-const ESCALATOR_S_PER_FLOOR = 15; // includes walking around to the next escalator bank
+const ESCALATOR_S_PER_FLOOR = 7; // added to the horizontal span; walking between banks is already in the graph
 const ELEVATOR_WAIT_S = 90; // average wait for a car; much longer between classes
 const ELEVATOR_S_PER_FLOOR = 6; // includes stops at intermediate floors
 const BRIDGE_CROSSING_S = 60; // congestion on the skybridges between buildings
 const ROOM_PASSTHROUGH_PENALTY_S = 420; // avoid cutting through private rooms/classrooms
 
+function storeysBetween(fromLevel: number, toLevel: number): number {
+  // Buildings with numbered basement floors go directly from B1 to Level 1.
+  return Math.abs(toLevel - fromLevel) - (fromLevel * toLevel < 0 ? 1 : 0);
+}
+
+function isWestEscalatorFloor({ building, level }: Pick<RoutingNode, "building" | "level">): boolean {
+  return building === "W" && level >= -2 && level <= 7 && level !== 0;
+}
+
 /** Seconds to traverse one link; drives both route choice and the time estimate. */
 export function edgeSeconds(type: string, horizontalMeters: number, fromLevel: number, toLevel: number): number {
   const walk = horizontalMeters / WALKING_SPEED_MPS + (type === "bridge" ? BRIDGE_CROSSING_S : 0);
-  const floors = Math.abs(toLevel - fromLevel);
+  const floors = storeysBetween(fromLevel, toLevel);
   if (!floors) return walk;
   if (type === "elevator") return walk + ELEVATOR_WAIT_S + floors * ELEVATOR_S_PER_FLOOR;
   if (type === "escalator") return walk + floors * ESCALATOR_S_PER_FLOOR;
@@ -176,7 +186,7 @@ export function resolveRoom(
   }
 
   // 2. Normalize prefixes (e.g. HW-305 -> W305, HN11007 -> N11007)
-  const normalized = upper.replace(/^H([NEW])/, "$1").replace(/-/g, "");
+  const normalized = upper.replace(/^HW[\s-]*(?=WB\d)/, "").replace(/^H([NEW])/, "$1").replace(/[\s-]/g, "");
   if (graphData.rooms[normalized]) {
     return { roomId: normalized, room: graphData.rooms[normalized] };
   }
@@ -337,21 +347,22 @@ export function findRoute(
   }
 
   const indoorOnly = options.indoorOnly ?? true;
-  const graph = createPathfindingGraph(graphData, options.accessibleOnly, indoorOnly);
-  const targetNode = graphData.nodes[targetNodeId];
   const restrictedNodes = new Set(graphData.restrictedRoomNodes ?? []);
+  const isIntermediateRoom = (id: string) =>
+    id !== startNodeId && id !== targetNodeId && restrictedNodes.has(id);
 
-  const pathfinder = aStar(graph, {
+  const costs = {
     heuristic(from: Node<RoutingNode>, to: Node<RoutingNode>) {
       const fromNode = from.data;
       const toNode = to.data;
       // Lower bound in seconds: straight-line walk plus the fastest per-floor rate (elevator, no wait).
       const hDist = haversineMeters(fromNode.coordinates, toNode.coordinates);
-      return hDist / WALKING_SPEED_MPS + Math.abs(fromNode.level - toNode.level) * ELEVATOR_S_PER_FLOOR;
+      return hDist / WALKING_SPEED_MPS + storeysBetween(fromNode.level, toNode.level) * ELEVATOR_S_PER_FLOOR;
     },
+    // ngraph.path passes the neighbor first and the current node second.
     distance(
-      from: Node<RoutingNode>,
       to: Node<RoutingNode>,
+      from: Node<RoutingNode>,
       link: Link<RoutingEdge>
     ) {
       const sameLevel = from.data.level === to.data.level;
@@ -360,22 +371,40 @@ export function findRoute(
 
       // Heavily penalize cutting through an intermediate private room/classroom
       // while still allowing entering destination or leaving origin rooms.
-      const toId = String(to.id);
-      if (
-        toId !== targetNodeId &&
-        toId !== startNodeId &&
-        restrictedNodes.has(toId)
-      ) {
+      if (isIntermediateRoom(String(to.id))) {
         cost += ROOM_PASSTHROUGH_PENALTY_S;
       }
 
       return cost;
     },
-  });
+  };
 
+  // Prefer West's escalator bank without adding any private-room shortcuts.
+  let escalatorGraph: Graph<RoutingNode, RoutingEdge> | undefined;
+  if (!options.accessibleOnly && startRoom.level !== targetRoom.level &&
+      isWestEscalatorFloor(startRoom) && isWestEscalatorFloor(targetRoom)) {
+    const edges = graphData.edges.filter((edge) => {
+      const from = graphData.nodes[edge.from];
+      const to = graphData.nodes[edge.to];
+      return from && to && isWestEscalatorFloor(from) && isWestEscalatorFloor(to) &&
+        (from.level === to.level || edge.type === "escalator");
+    });
+    escalatorGraph = createPathfindingGraph({ ...graphData, edges }, false, indoorOnly);
+  }
   // ngraph.path aStar returns nodes in reverse order: [target, ..., start]
-  const reversedNodes = pathfinder.find(startNodeId, targetNodeId);
-  if (!reversedNodes || reversedNodes.length === 0) {
+  let graph = escalatorGraph;
+  let reversedNodes = graph ? aStar(graph, costs).find(startNodeId, targetNodeId) : [];
+  const escalatorRoomIds = reversedNodes.map((node) => String(node.id)).filter(isIntermediateRoom);
+  if (!reversedNodes.length || escalatorRoomIds.length) {
+    const fallbackGraph = createPathfindingGraph(graphData, options.accessibleOnly, indoorOnly);
+    const fallbackPath = aStar(fallbackGraph, costs).find(startNodeId, targetNodeId);
+    const fallbackIds = new Set(fallbackPath.map((node) => String(node.id)));
+    if (!reversedNodes.length || escalatorRoomIds.some((id) => !fallbackIds.has(id))) {
+      graph = fallbackGraph;
+      reversedNodes = fallbackPath;
+    }
+  }
+  if (!graph || reversedNodes.length === 0) {
     return null;
   }
 
@@ -403,7 +432,7 @@ export function findRoute(
     const node = graphData.nodes[nodeId];
 
     const hDist = haversineMeters(prevNode.coordinates, node.coordinates);
-    const vDist = Math.abs(prevNode.level - node.level) * STOREY_HEIGHT_M;
+    const vDist = storeysBetween(prevNode.level, node.level) * STOREY_HEIGHT_M;
     const segDistance = Math.hypot(hDist, vDist);
     totalDistance += segDistance;
 
@@ -428,14 +457,14 @@ export function findRoute(
         const toB = CAMPUS_BUILDING_NAMES[node.building] ?? `${node.building} Building`;
         desc = `Cross Skybridge from ${fromB} to ${toB}`;
       } else if (prevNode.level !== node.level) {
-        const isElevator =
-          edgeType === "elevator" ||
-          (edgeType !== "stairs" &&
-            (options.accessibleOnly ||
-              (segDistance < 5 && Math.abs(prevNode.level - node.level) >= 1)));
-        transitionType = isElevator ? "elevator" : "stairs";
-        const action = isElevator ? "Take Elevator" : "Take Stairs";
-        desc = `${action} from Level ${prevNode.level} to Level ${node.level}`;
+        if (edgeType === "escalator" || edgeType === "elevator" || edgeType === "stairs") {
+          transitionType = edgeType;
+        } else {
+          transitionType = options.accessibleOnly || segDistance < 5 ? "elevator" : "stairs";
+        }
+        const action = transitionType === "escalator" ? "Take Escalator" :
+          transitionType === "elevator" ? "Take Elevator" : "Take Stairs";
+        desc = `${action} from ${campusLevelName(prevNode.level)} to ${campusLevelName(node.level)}`;
       }
 
       transitions.push({
